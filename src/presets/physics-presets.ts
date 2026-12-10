@@ -32,7 +32,10 @@ export function createDefaultFieldWeights(): FieldWeights {
     wind: 1,
     force: 1,
     vortex: 1,
-    turbulence: 1
+    turbulence: 1,
+    magnetic: 1,
+    drag: 1,
+    harmonic: 1
   };
 }
 
@@ -57,6 +60,8 @@ export function createDefaultRigidBodyConfig(): RigidBodyConfig {
     animated: false,
     mass: 1.0,
     collisionShape: 'box',
+    colliderPosition:[0,0,0],
+    colliderRotation:[0,0,0],
     collisionSource: 'final',
     friction: 0.5,
     bounciness: 0.0,
@@ -116,6 +121,7 @@ export function createDefaultClothConfig(): ClothConfig {
       distanceMin: 0.015,
       friction: 5.0,
       selfCollisions: false,
+      selfBudget: 256,
       selfDistanceMin: 0.015,
       selfFriction: 5.0
     },
@@ -127,6 +133,8 @@ export function createDefaultSoftBodyConfig(): SoftBodyConfig {
   return {
     enabled: false,
     preset: 'jelly',
+    subdivisions: 2,
+    volumeStiffness: 1,
     friction: 0.5,
     mass: 1.0,
     speed: 1.0,
@@ -148,6 +156,7 @@ export function createDefaultSoftBodyConfig(): SoftBodyConfig {
     aerodynamicsType: 'simple',
     aeroFactor: 0,
     useSelfCollision: false,
+    selfCollisionBudget: 256,
     ballSize: 0.49,
     ballStiff: 1.0,
     ballDamp: 0.5,
@@ -160,6 +169,8 @@ export function createDefaultCollisionConfig(): CollisionConfig {
     enabled: false,
     preset: 'standard',
     shape: 'auto_cubes',
+    colliderPosition:[0,0,0],
+    colliderRotation:[0,0,0],
     damping: 0.1,
     thicknessOuter: 0.02,
     thicknessInner: 0.2,
@@ -187,14 +198,21 @@ export function createDefaultPhysicsWorld(): PhysicsWorldConfig {
     gravity: [0, -9.81, 0],
     virtualGround: {
       enabled: true,
+      mode: 'plane',
       heightY: 0,
       friction: 0.6,
-      bounciness: 0.1
+      bounciness: 0.1,
+      terrain: {
+        seed: 1,
+        amplitude: 8,
+        scale: 24,
+        roughness: 0.5
+      }
     },
     timeScale: 1.0,
-    substepsPerFrame: 10,
-    solverIterations: 10,
-    useSplitImpulse: true,
+    substepsPerFrame: 2,
+    solverIterations: 6,
+    useSplitImpulse: false,
     unitsPerMeter: 16,
     qualityPreset: 'standard'
   };
@@ -384,7 +402,7 @@ export const RIGID_BODY_PRESETS: PresetOption<RigidBodyConfig>[] = [
     id: 'static_obstacle',
     label: '静止',
     description: '固定不动的被动刚体',
-    values: { type: 'passive', dynamic: false, animated: false, mass: 0.0, friction: 0.7, bounciness: 0.0 }
+    values: { type: 'passive', dynamic: false, animated: false, mass: 1.0, friction: 0.7, bounciness: 0.0 }
   }
 ];
 
@@ -553,13 +571,13 @@ export const COLLISION_PRESETS: PresetOption<CollisionConfig>[] = [
     id: 'slippery',
     label: '光滑',
     description: '低摩擦与低阻尼表面',
-    values: { shape: 'auto_cubes', damping: 0.05, thicknessOuter: 0.03, thicknessInner: 0.15, friction: 1.0, stickiness: 0.0 }
+    values: { shape: 'auto_cubes', damping: 0.05, thicknessOuter: 0.03, thicknessInner: 0.2, friction: 1.0, stickiness: 0.0 }
   },
   {
     id: 'rough',
     label: '粗糙',
-    description: '高摩擦与粘性表面',
-    values: { shape: 'auto_cubes', damping: 0.4, thicknessOuter: 0.05, thicknessInner: 0.25, friction: 18.0, stickiness: 0.25 }
+    description: '高摩擦与高阻尼表面',
+    values: { shape: 'auto_cubes', damping: 0.4, thicknessOuter: 0.05, thicknessInner: 0.2, friction: 18.0, stickiness: 0 }
   }
 ];
 
@@ -567,36 +585,27 @@ export const COLLISION_PRESETS: PresetOption<CollisionConfig>[] = [
 // 中文枚举文案表（严格遵循 Blender 中文版术语）
 // ============================================================================
 
-export const COLLISION_SHAPE_LABELS: Record<RigidBodyConfig['collisionShape'], string> = {
+export const COLLISION_SHAPE_LABELS: Partial<Record<RigidBodyConfig['collisionShape'], string>> = {
   box: '盒体',
   sphere: '球体',
   capsule: '胶囊',
-  cylinder: '圆柱',
-  cone: '圆锥',
-  convex_hull: '凸壳',
-  mesh: '网格',
   compound: '复合父级'
 };
 
-export const FORCE_FIELD_TYPE_LABELS: Record<ForceFieldType, string> = {
+export const FORCE_FIELD_TYPE_LABELS: Partial<Record<ForceFieldType, string>> = {
   wind: '风力',
   force: '力',
   vortex: '漩涡',
   turbulence: '湍流',
-  magnetic: '磁力',
-  drag: '阻力',
-  harmonic: '谐振'
+  drag: '阻力'
 };
 
-export const CONSTRAINT_TYPE_LABELS: Record<ConstraintType, string> = {
+export const CONSTRAINT_TYPE_LABELS: Partial<Record<ConstraintType, string>> = {
   fixed: '固定',
   point: '点',
   hinge: '铰链',
   slider: '滑块',
-  piston: '活塞',
-  generic: '通用',
-  generic_spring: '通用弹簧',
-  motor: '马达'
+  generic_spring: '线性弹簧'
 };
 
 export const VIRTUAL_OBJECT_KIND_LABELS = {
@@ -606,12 +615,12 @@ export const VIRTUAL_OBJECT_KIND_LABELS = {
 } as const;
 
 export const PREVIEW_LAYER_LABELS: Record<keyof PreviewDisplayOptions, { label: string; icon: string }> = {
-  showModelMesh: { label: '模型网格', icon: 'view_in_ar' },
-  showClothSubdivision: { label: '布料细分块', icon: 'grid_on' },
+  showModelMesh: { label: '模型', icon: 'view_in_ar' },
+  showClothSubdivision: { label: '布料网格', icon: 'grid_on' },
   showColliders: { label: '碰撞体', icon: 'check_box_outline_blank' },
   showConstraints: { label: '刚体约束', icon: 'link' },
-  showForceFields: { label: '力场方向', icon: 'air' },
+  showForceFields: { label: '力场', icon: 'air' },
   showPinZones: { label: '钉固区域', icon: 'push_pin' },
-  showVirtualGround: { label: '虚拟地面', icon: 'layers' },
+  showVirtualGround: { label: '地面', icon: 'layers' },
   showDebugVectors: { label: '速度矢量', icon: 'north_east' }
 };

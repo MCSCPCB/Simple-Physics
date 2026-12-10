@@ -1,5 +1,6 @@
 import { getConfigStorageHook } from '../hooks/config-storage';
 import { physicsStore } from '../state/store';
+import { normalizeDocument, remapDocument } from '../state/document';
 
 export async function triggerExportStandaloneConfig(): Promise<void> {
   const baseName =
@@ -14,7 +15,7 @@ export async function triggerExportStandaloneConfig(): Promise<void> {
       suggestedName
     );
     if (res.success) {
-      Blockbench.showQuickMessage(res.message || `已导出：${suggestedName}`, 2600);
+      if (res.message) Blockbench.showQuickMessage(res.message, 2600);
     } else {
       Blockbench.showMessageBox({
         title: '错误',
@@ -32,6 +33,8 @@ export async function triggerExportStandaloneConfig(): Promise<void> {
 }
 
 export function triggerImportStandaloneConfig(): void {
+  const projectKey = physicsStore.getCurrentProjectKey();
+  const bindings = physicsStore.getBoneBindings();
   Blockbench.import(
     {
       resource_id: 'simple_physics_config',
@@ -56,7 +59,9 @@ export function triggerImportStandaloneConfig(): void {
             return;
           }
           if (res.document) {
-            physicsStore.restoreDocument(res.document);
+            if (!physicsStore.hasProject(projectKey)) throw new Error('原项目已关闭，无法完成导入。');
+            if (physicsStore.getCurrentProjectKey() !== projectKey) throw new Error('当前项目已切换，请切回原项目后重新导入。');
+            physicsStore.restoreDocument(remapDocument(normalizeDocument(res.document), bindings), projectKey, true);
           }
           Blockbench.showQuickMessage(res.message || `已导入：${file.name}`, 2600);
         })

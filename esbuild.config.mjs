@@ -1,5 +1,6 @@
 import esbuild from 'esbuild';
 import process from 'node:process';
+import { readFileSync } from 'node:fs';
 
 const isWatch = process.argv.includes('--watch');
 
@@ -15,7 +16,8 @@ const buildOptions = {
   sourcemap: false,
   minify: false,
   banner: {
-    js: '// Simple Physics - Blockbench 5.x 基岩版实体物理插件（前端交互空壳）'
+    js: '// Simple Physics - Blockbench 5.x 基岩版 Molang 物理插件\n/*!\n'
+      + readFileSync(new URL('./src/runtime/TEN_MINUTE_PHYSICS_LICENSE.txt', import.meta.url), 'utf8') + '\n*/'
   },
   logLevel: 'info'
 };

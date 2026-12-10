@@ -1,0 +1,96 @@
+import type { DeformableScene } from './deformable-geometry';
+
+/** Render-only helpers. Never constructs Group/Cube or touches Project.elements. */
+export class DeformableMesh {
+  readonly groups:Array<{name:string;mesh:any}>=[];
+  readonly container = new THREE.Group();
+  readonly colliders = new THREE.Group();
+  readonly pins:THREE.Points;
+  readonly subdivisions:THREE.LineSegments;
+  private colliderMeshes:THREE.LineSegments[]=[];
+  private debugMaterials:THREE.Material[]=[];
+  private geometries:THREE.BufferGeometry[]=[];
+  private fallback:THREE.Material|null=null;
+  constructor(scene:DeformableScene,root:THREE.Object3D) {
+    this.container.name='simple_physics_deform_preview';
+    const material=Texture.getDefault()?.getMaterial() ?? (this.fallback=new THREE.MeshLambertMaterial({color:0xaec9dc,side:THREE.DoubleSide}));
+    const width=scene.geometry.description.texture_width??64,height=scene.geometry.description.texture_height??64;
+    for(const tile of scene.tiles) {
+      let parent:THREE.Object3D=this.container;
+      tile.bones.forEach((name,i)=>{
+        const mesh:any=new THREE.Group();
+        mesh.name=name;
+        mesh.fix_position=new THREE.Vector3(...(i===0?[-tile.pivot[0],tile.pivot[1],tile.pivot[2]]:[0,0,0]) as [number,number,number]);
+        mesh.fix_rotation=new THREE.Euler(0,0,0,'ZYX');
+        mesh.position.copy(mesh.fix_position);mesh.rotation.copy(mesh.fix_rotation);
+        parent.add(mesh);parent=mesh;this.groups.push({name,mesh});
+      });
+      const geometry=new THREE.BoxGeometry(...tile.cube.size as [number,number,number]);
+      geometry.setAttribute('highlight',new THREE.BufferAttribute(new Uint8Array(24),1));
+      geometry.clearGroups();
+      const uv=geometry.getAttribute('uv') as THREE.BufferAttribute;
+      ['east','west','up','down','south','north'].forEach((name,i)=>{
+        const face=tile.cube.uv[name];if(!face)return;
+        geometry.addGroup(i*6,6,0);
+        let [u,v]=face.uv,[w,h]=face.uv_size;
+        if(name==='up'||name==='down'){u+=w;v+=h;w=-w;h=-h;}
+        let coords=[[u/width,1-v/height],[(u+w)/width,1-v/height],[u/width,1-(v+h)/height],[(u+w)/width,1-(v+h)/height]];
+        for(let rotation=face.uv_rotation??0;rotation>0;rotation-=90)coords=[coords[2],coords[0],coords[3],coords[1]];
+        coords.forEach((c,j)=>uv.setXY(i*4+j,c[0],c[1]));
+      });
+      uv.needsUpdate=true;
+      const mesh=new THREE.Mesh(geometry,material);
+      mesh.position.set(-(tile.cube.origin[0]+tile.cube.size[0]/2-tile.pivot[0]),
+        tile.cube.origin[1]+tile.cube.size[1]/2-tile.pivot[1],tile.cube.origin[2]+tile.cube.size[2]/2-tile.pivot[2]);
+      mesh.frustumCulled=false;parent.add(mesh);this.geometries.push(geometry);
+    }
+    const lineMaterial=new THREE.LineBasicMaterial({color:0xe8ad62,depthTest:false});
+    const pointMaterial=new THREE.PointsMaterial({color:0xffdf67,size:.6,depthTest:false});
+    this.debugMaterials.push(lineMaterial,pointMaterial);
+    scene.colliders.forEach(collider=>{
+      const box=collider.kind==='sphere'||collider.kind==='capsule'?new THREE.SphereGeometry(.5,16,12):new THREE.BoxGeometry(1,1,1);
+      if(collider.kind==='capsule'){
+        const positions=box.getAttribute('position'),r=collider.half[0],h=collider.half[1],length=Math.max(0,h-r);
+        for(let i=0;i<positions.count;i++)positions.setY(i,(positions.getY(i)*r+(positions.getY(i)>0?length:-length)*.5)/h);
+      }
+      const edges=new THREE.EdgesGeometry(box);box.dispose();
+      this.geometries.push(edges);
+      const wire=new THREE.LineSegments(edges,lineMaterial);wire.matrixAutoUpdate=false;wire.frustumCulled=false;
+      this.colliders.add(wire);this.colliderMeshes.push(wire);
+    });
+    const pinGeometry=new THREE.BufferGeometry();
+    pinGeometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(scene.points.filter(p=>p.pin>0).length*3),3));
+    this.geometries.push(pinGeometry);this.pins=new THREE.Points(pinGeometry,pointMaterial);this.pins.frustumCulled=false;
+    const wireGeometry=new THREE.BufferGeometry(),wireMaterial=new THREE.LineBasicMaterial({color:0x68d7ef,depthTest:false,transparent:true,opacity:.55});
+    wireGeometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(scene.links.length*6),3));
+    this.geometries.push(wireGeometry);this.debugMaterials.push(wireMaterial);
+    this.subdivisions=new THREE.LineSegments(wireGeometry,wireMaterial);this.subdivisions.frustumCulled=false;
+    root.add(this.container,this.colliders,this.pins,this.subdivisions);
+  }
+  updateDebug(scene:DeformableScene,v:Record<string,any>){
+    this.colliderMeshes.forEach((mesh,i)=>{
+      const cy=v.dcy,sy=v.dsy,position=[v[`dct${i}x`]-v.doriginx,v[`dct${i}y`]-v.doriginy,v[`dct${i}z`]-v.doriginz];
+      const center=[-cy*position[0]-sy*position[2],position[1],sy*position[0]-cy*position[2]];
+      const columns=[0,1,2].map(j=>{
+        const x=v[`dcr${i}0${j}`],y=v[`dcr${i}1${j}`],z=v[`dcr${i}2${j}`],s=v[`dch${i}${'xyz'[j]}`]*2*(j===0?-1:1);
+        return [(-cy*x-sy*z)*s,y*s,(sy*x-cy*z)*s];
+      });
+      mesh.matrix.set(columns[0][0],columns[1][0],columns[2][0],center[0],
+        columns[0][1],columns[1][1],columns[2][1],center[1],columns[0][2],columns[1][2],columns[2][2],center[2],0,0,0,1);
+      mesh.matrixWorldNeedsUpdate=true;
+    });
+    const positions=this.pins.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let j=0;
+    scene.points.forEach((p,i)=>{if(p.pin>0)positions.setXYZ(j++,-v[`dr${i}x`],v[`dr${i}y`],v[`dr${i}z`]);});
+    positions.needsUpdate=true;
+    const lines=this.subdivisions.geometry.getAttribute('position') as THREE.BufferAttribute;
+    scene.links.forEach((link,i)=>[link.a,link.b].forEach((id,k)=>lines.setXYZ(i*2+k,-v[`dr${id}x`],v[`dr${id}y`],v[`dr${id}z`])));
+    lines.needsUpdate=true;
+  }
+  dispose() {
+    this.container.removeFromParent();this.colliders.removeFromParent();this.pins.removeFromParent();this.subdivisions.removeFromParent();
+    this.geometries.forEach(g=>g.dispose());this.geometries=[];
+    this.debugMaterials.forEach(m=>m.dispose());this.debugMaterials=[];
+    this.fallback?.dispose();this.fallback=null;
+  }
+}

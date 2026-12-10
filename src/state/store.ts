@@ -1,17 +1,16 @@
-import { isSupportedProject, PHYSICS_SCHEMA_VERSION } from '../constants';
+import { isSupportedProject } from '../constants';
+import { syncPlayButtonIcon } from '../ui/native-timeline';
 import { getPhysicsPreviewHook } from '../hooks/preview';
+import { clone, normalizeDocument, type BoneBinding } from './document';
+import { SimulationClock } from './clock';
 import {
   CLOTH_PRESETS,
   COLLISION_PRESETS,
   createConstraintObject,
-  createDefaultClothConfig,
-  createDefaultCollisionConfig,
   createDefaultGroupPhysics,
   createDefaultPhysicsWorld,
   createDefaultPreviewDisplay,
   createDefaultProjectDocument,
-  createDefaultRigidBodyConfig,
-  createDefaultSoftBodyConfig,
   createForceFieldObject,
   createPinZoneObject,
   RIGID_BODY_PRESETS,
@@ -65,6 +64,7 @@ export interface PhysicsUIState {
 
 function createEmptyPackageContext(): LoadedPackageContext {
   return {
+    sessionId: undefined,
     active: false,
     sourceKind: null,
     displayName: '',
@@ -125,11 +125,15 @@ function countDirectAndNestedCubes(group: Group): number {
   return count;
 }
 
-class PhysicsStore {
+export class PhysicsStore {
   /** 每个 Project UUID 独立保存一份文档，切换多标签页互不串数据 */
   private projectDocs = new Map<string, PhysicsProjectDocument>();
   private projectPackages = new Map<string, LoadedPackageContext>();
   private previewTimer: number | null = null;
+  private clock = new SimulationClock();
+  private selectedProject = '';
+  private committed = new Map<string, PhysicsProjectDocument>();
+  private undoBefore: PhysicsProjectDocument | null = null;
 
   public state: PhysicsUIState;
 
@@ -159,19 +163,25 @@ class PhysicsStore {
       : initialState;
   }
 
-  private getCurrentProjectKey(): string {
+  public getCurrentProjectKey(): string {
     return typeof Project !== 'undefined' && Project && Project.uuid ? Project.uuid : '__default__';
   }
 
   public syncFromBlockbenchProject(): void {
     this.state.supportedFormat = isSupportedProject();
     const key = this.getCurrentProjectKey();
+    if (key !== this.selectedProject) {
+      this.resetPreview();
+      this.selectedProject = key;
+    }
 
     let doc = this.projectDocs.get(key);
     if (!doc) {
-      doc = createDefaultProjectDocument();
+      const saved = typeof Project !== 'undefined' && Project ? (Project as ModelProject & { simple_physics?: PhysicsProjectDocument }).simple_physics : undefined;
+      doc = saved?.schemaVersion ? normalizeDocument(saved) : createDefaultProjectDocument();
       this.projectDocs.set(key, doc);
     }
+    if (!this.committed.has(key)) this.committed.set(key, clone(doc));
     this.state.document = doc;
 
     let pkg = this.projectPackages.get(key);
@@ -194,6 +204,24 @@ class PhysicsStore {
   public releaseProject(projectUuid: string): void {
     this.projectDocs.delete(projectUuid);
     this.projectPackages.delete(projectUuid);
+    this.committed.delete(projectUuid);
+    if (this.selectedProject === projectUuid) this.resetPreview();
+  }
+
+  public hasProject(key: string): boolean { return this.projectDocs.has(key); }
+
+  public getBoneBindings(): BoneBinding[] {
+    const path = (group: Group): string => {
+      const names = [group.name];
+      let parent = group.parent;
+      while (parent instanceof Group) { names.unshift(parent.name); parent = parent.parent; }
+      return JSON.stringify(names);
+    };
+    return Group.all.map(g => ({ uuid: g.uuid, name: g.name, path: path(g) }));
+  }
+
+  public getUndoSnapshot(): PhysicsProjectDocument {
+    return clone(this.undoBefore ?? this.state.document);
   }
 
   public refreshGroupsAndSelection(): void {
@@ -220,6 +248,18 @@ class PhysicsStore {
     }
 
     const docGroups = this.state.document.groups;
+    let restoredCopies = false;
+    for (const group of groups) {
+      const copied = (group as Group & { simple_physics?: GroupPhysicsData }).simple_physics;
+      if (!docGroups[group.uuid] && copied?.rigidBody) {
+        const cfg = clone(copied);
+        cfg.groupUuid = group.uuid;
+        if (typeof Vue !== 'undefined' && Vue.set) Vue.set(docGroups, group.uuid, cfg);
+        else docGroups[group.uuid] = cfg;
+        restoredCopies = true;
+      }
+    }
+    if (restoredCopies) this.committed.set(this.getCurrentProjectKey(), clone(this.state.document));
     this.state.groupsList = groups.map(g => {
       const cfg = docGroups[g.uuid];
       const badges: GroupPhysicsComponentType[] = [];
@@ -244,11 +284,14 @@ class PhysicsStore {
 
   public selectGroupByUuid(uuid: string): void {
     this.state.selectedGroupUuid = uuid;
+    this.state.selectedVirtualId = '';
+    this.state.activeInspectorTab = 'object';
     const target = Group.all.find(g => g.uuid === uuid);
     if (target) {
       target.select();
     }
     this.state.revision += 1;
+    getPhysicsPreviewHook().onSelectionChange?.();
   }
 
   public ensureGroupConfig(groupUuid: string): GroupPhysicsData {
@@ -296,6 +339,12 @@ class PhysicsStore {
     }
     if (next) {
       this.state.activeObjectSection = component;
+      // Only one component may own a bone transform.
+      if (component !== 'collision') {
+        cfg.rigidBody.enabled = component === 'rigid_body';
+        cfg.cloth.enabled = component === 'cloth';
+        cfg.softBody.enabled = component === 'soft_body';
+      }
     }
     this.notifyDocumentChanged();
     this.refreshGroupsAndSelection();
@@ -337,14 +386,14 @@ class PhysicsStore {
     const world = this.state.document.world;
     world.qualityPreset = preset;
     if (preset === 'draft') {
-      world.substepsPerFrame = 4;
-      world.solverIterations = 6;
+      world.substepsPerFrame = 1;
+      world.solverIterations = 4;
     } else if (preset === 'standard') {
-      world.substepsPerFrame = 10;
-      world.solverIterations = 10;
+      world.substepsPerFrame = 2;
+      world.solverIterations = 6;
     } else {
-      world.substepsPerFrame = 20;
-      world.solverIterations = 20;
+      world.substepsPerFrame = 3;
+      world.solverIterations = 10;
     }
     this.notifyDocumentChanged();
   }
@@ -427,61 +476,46 @@ class PhysicsStore {
     );
   }
 
+  public selectVirtualObject(id: string): void {
+    this.state.selectedVirtualId = id;
+    this.state.activeInspectorTab = id ? 'virtual' : 'object';
+    this.state.revision++;
+    getPhysicsPreviewHook().onSelectionChange?.();
+  }
+
   // ============================================================================
   // 文档还原 & 导出快照
   // ============================================================================
 
   public getDocumentSnapshot(): PhysicsProjectDocument {
-    return deepClone(this.state.document);
+    const doc = clone(this.state.document);
+    const bindings = this.getBoneBindings();
+    const live = new Set(bindings.map(b => b.uuid));
+    // Keep deleted groups in the live history for undo; do not export orphans.
+    doc.groups = Object.fromEntries(Object.entries(doc.groups).filter(([id]) => live.has(id)));
+    doc.bindings = Object.fromEntries(bindings.map(b => [b.uuid, { name: b.name, path: b.path }]));
+    return doc;
   }
 
-  public restoreDocument(partial?: Partial<PhysicsProjectDocument> | null): void {
+  public restoreDocument(partial?: Partial<PhysicsProjectDocument> | null, key = this.getCurrentProjectKey(), edit = false): void {
     if (!partial) return;
-    const merged = createDefaultProjectDocument();
-    merged.schemaVersion = partial.schemaVersion ?? PHYSICS_SCHEMA_VERSION;
-    if (partial.world) {
-      merged.world = {
-        ...merged.world,
-        ...deepClone(partial.world),
-        virtualGround: {
-          ...merged.world.virtualGround,
-          ...(partial.world.virtualGround ? deepClone(partial.world.virtualGround) : {})
-        }
-      };
-    }
-    if (partial.groups) {
-      for (const [uuid, g] of Object.entries(partial.groups)) {
-        merged.groups[uuid] = {
-          groupUuid: uuid,
-          rigidBody: { ...createDefaultRigidBodyConfig(), ...deepClone(g.rigidBody ?? {}) },
-          cloth: {
-            ...createDefaultClothConfig(),
-            ...deepClone(g.cloth ?? {}),
-            stiffness: { ...createDefaultClothConfig().stiffness, ...(g.cloth?.stiffness ?? {}) },
-            damping: { ...createDefaultClothConfig().damping, ...(g.cloth?.damping ?? {}) },
-            edgePins: { ...createDefaultClothConfig().edgePins, ...(g.cloth?.edgePins ?? {}) },
-            collisions: { ...createDefaultClothConfig().collisions, ...(g.cloth?.collisions ?? {}) },
-            fieldWeights: { ...createDefaultClothConfig().fieldWeights, ...(g.cloth?.fieldWeights ?? {}) }
-          },
-          softBody: {
-            ...createDefaultSoftBodyConfig(),
-            ...deepClone(g.softBody ?? {}),
-            fieldWeights: { ...createDefaultSoftBodyConfig().fieldWeights, ...(g.softBody?.fieldWeights ?? {}) }
-          },
-          collision: { ...createDefaultCollisionConfig(), ...deepClone(g.collision ?? {}) }
-        };
-      }
-    }
-    if (Array.isArray(partial.virtualObjects)) {
-      merged.virtualObjects = deepClone(partial.virtualObjects);
-    }
-
-    const key = this.getCurrentProjectKey();
+    if (!this.projectDocs.has(key)) return;
+    const merged = normalizeDocument(partial);
     this.projectDocs.set(key, merged);
+    if (key !== this.getCurrentProjectKey()) {
+      this.committed.set(key, clone(merged));
+      const project = typeof ModelProject !== 'undefined' ? ModelProject.all.find(p => p.uuid === key) : undefined;
+      if (project) (project as ModelProject & { simple_physics?: PhysicsProjectDocument }).simple_physics = clone(merged);
+      return;
+    }
+    this.resetPreview();
     this.state.document = merged;
     this.state.selectedVirtualId = merged.virtualObjects[0]?.id ?? '';
+    if (!edit) this.committed.set(key, clone(merged));
+    this.mirrorDocumentToProject();
     this.refreshGroupsAndSelection();
-    this.notifyDocumentChanged();
+    if (edit) this.notifyDocumentChanged();
+    else getPhysicsPreviewHook().onDocumentUpdated(this.getDocumentSnapshot());
   }
 
   public setPackageContext(patch: Partial<LoadedPackageContext>): void {
@@ -499,21 +533,25 @@ class PhysicsStore {
   }
 
   // ============================================================================
-  // 预览播放时钟壳子（只推进界面帧号/时钟并转发给你的 preview hook）
+  // 唯一的预览时钟（同一次固定步进同时更新模拟和显示时间）
   // ============================================================================
 
   public setPlayback(next: PreviewPlaybackState): void {
+    // Validation/compilation can fail. Don't start a clock for a failed preview.
+    try { getPhysicsPreviewHook().onPlaybackChange(next, this.state.preview.playbackSpeed); }
+    catch (error) { this.previewError(error); return; }
     this.state.preview.playback = next;
     if (next === 'playing') {
       this.startPreviewClock();
     } else {
       this.stopPreviewClock();
       if (next === 'stopped') {
+        this.clock.reset();
         this.state.preview.elapsedTime = 0;
         this.state.preview.frame = 0;
       }
     }
-    getPhysicsPreviewHook().onPlaybackChange(next, this.state.preview.playbackSpeed);
+    syncPlayButtonIcon(this.state.preview.playback);
   }
 
   public togglePlayPause(): void {
@@ -525,12 +563,11 @@ class PhysicsStore {
   }
 
   public stepPreviewFrame(): void {
-    if (this.state.preview.playback === 'playing') {
-      this.setPlayback('paused');
-    }
-    this.state.preview.frame += 1;
-    this.state.preview.elapsedTime = Number((this.state.preview.frame / 20).toFixed(2));
-    getPhysicsPreviewHook().onStepFrame(this.state.preview.frame);
+    this.setPlayback('paused');
+    try {
+      this.clock.tick(dt => this.advancePreview(dt));
+      this.updateClockDisplay();
+    } catch (error) { this.previewError(error); }
   }
 
   public resetPreview(): void {
@@ -538,7 +575,20 @@ class PhysicsStore {
     this.state.preview.playback = 'stopped';
     this.state.preview.frame = 0;
     this.state.preview.elapsedTime = 0;
+    this.clock.reset();
     getPhysicsPreviewHook().onReset();
+    syncPlayButtonIcon(this.state.preview.playback);
+  }
+
+  public seekPreview(time: number): boolean {
+    if (this.state.preview.playback === 'stopped' || !Number.isFinite(time)) return false;
+    try {
+      getPhysicsPreviewHook().onSeek(time);
+      return true;
+    } catch (error) {
+      this.previewError(error);
+      return false;
+    }
   }
 
   public updatePreviewDisplay(patch: Partial<PreviewDisplayOptions>): void {
@@ -548,25 +598,81 @@ class PhysicsStore {
 
   private startPreviewClock(): void {
     this.stopPreviewClock();
-    const fps = 20;
-    this.previewTimer = window.setInterval(() => {
+    let previous = performance.now();
+    const frame = (now: number) => {
       if (this.state.preview.playback !== 'playing') return;
-      this.state.preview.frame += 1;
-      const dt = (1 / fps) * this.state.preview.playbackSpeed;
-      this.state.preview.elapsedTime = Number((this.state.preview.elapsedTime + dt).toFixed(2));
-    }, 1000 / fps);
+      try {
+        this.clock.advance((now - previous) / 1000, this.state.preview.playbackSpeed, dt => this.advancePreview(dt));
+        this.updateClockDisplay();
+        previous = now;
+        this.previewTimer = requestAnimationFrame(frame);
+      } catch (error) { this.previewError(error); }
+    };
+    this.previewTimer = requestAnimationFrame(frame);
+  }
+
+  private advancePreview(dt: number): void {
+    getPhysicsPreviewHook().onAdvance(dt);
+  }
+
+  private updateClockDisplay(): void {
+    this.state.preview.frame = this.clock.frame;
+    this.state.preview.elapsedTime = this.clock.time;
+  }
+
+  private previewError(error: unknown): void {
+    this.stopPreviewClock();
+    this.state.preview.playback = 'paused';
+    syncPlayButtonIcon(this.state.preview.playback);
+    Blockbench.showMessageBox({ title: '物理预览', message: error instanceof Error ? error.message : String(error), icon: 'error' });
+  }
+  public setPreviewSpeed(speed:number):void {
+    this.state.preview.playbackSpeed=speed;
   }
 
   private stopPreviewClock(): void {
     if (this.previewTimer !== null) {
-      window.clearInterval(this.previewTimer);
+      cancelAnimationFrame(this.previewTimer);
       this.previewTimer = null;
     }
   }
 
   public notifyDocumentChanged(): void {
+    const key = this.getCurrentProjectKey();
+    const before = this.committed.get(key) ?? createDefaultProjectDocument();
+    let after: PhysicsProjectDocument;
+    try { after = normalizeDocument(this.state.document); }
+    catch (error) {
+      this.state.document = clone(before);
+      this.projectDocs.set(key, this.state.document);
+      this.state.revision++;
+      Blockbench.showMessageBox({ title: '参数无效', message: String(error), icon: 'error' });
+      return;
+    }
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    // v-model has already changed the UI object. The undo event receives the
+    // last committed document, not the mutated object.
+    if (typeof Undo !== 'undefined') {
+      this.undoBefore = before;
+      Undo.initEdit({ simple_physics: true } as UndoAspects);
+      this.undoBefore = null;
+      this.committed.set(key, clone(after));
+      Undo.finishEdit('修改物理配置');
+    } else this.committed.set(key, clone(after));
+    if (typeof Project !== 'undefined' && Project) Project.saved = false;
+    this.mirrorDocumentToProject();
+    this.resetPreview();
     this.state.revision += 1;
     getPhysicsPreviewHook().onDocumentUpdated(this.getDocumentSnapshot());
+  }
+
+  private mirrorDocumentToProject(): void {
+    if (typeof Project === 'undefined' || !Project) return;
+    (Project as ModelProject & { simple_physics?: PhysicsProjectDocument }).simple_physics = this.getDocumentSnapshot();
+    for (const group of Group.all) {
+      const value = this.state.document.groups[group.uuid];
+      (group as Group & { simple_physics?: GroupPhysicsData | Record<string, never> }).simple_physics = value ? clone(value) : {};
+    }
   }
 
   public getStats(): {
@@ -592,9 +698,11 @@ class PhysicsStore {
   }
 
   public dispose(): void {
-    this.stopPreviewClock();
+    this.resetPreview();
     this.projectDocs.clear();
     this.projectPackages.clear();
+    this.committed.clear();
+    this.selectedProject = '';
   }
 }
 

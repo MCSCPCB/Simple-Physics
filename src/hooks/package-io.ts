@@ -19,6 +19,9 @@ export interface PackageImportRequest {
 
 export interface PackageImportResult {
   success: boolean;
+  cancelled?: boolean;
+  sessionId?: string;
+  projectUuid?: string;
   /** 展示给用户的状态提示 */
   message?: string;
   /** 识别到的实体标识符（可选，展示在整包状态栏） */
@@ -47,8 +50,7 @@ export interface PackageExportResult {
 /**
  * 业务接入接口：整包导入（文件夹 / zip / mcpack / mcaddon）与物理包导出（mcpack / zip）
  *
- * 当前为空壳占位：所有导入/导出弹窗、来源选择、格式切换与用户反馈均已完成，
- * 你后续只需要在此填入真正的读写、植入与打包代码。
+ * 由 io/package-runtime.ts 实现。文件内容由运行模块持有，UI 只保存会话标识。
  */
 export interface IPackageIOHook {
   /**
@@ -71,29 +73,15 @@ export interface IPackageIOHook {
 }
 
 export const defaultPackageIOHook: IPackageIOHook = {
-  async importPackage(request) {
-    // TODO: 在此解析文件夹 / zip / mcpack / mcaddon 并加载对应实体到 Blockbench
-    return {
-      success: true,
-      message: `已导入：${request.displayName}`,
-      entityIdentifier: typeof Project !== 'undefined' && Project ? Project.model_identifier || 'custom:entity' : 'custom:entity',
-      fileCount: request.files?.length ?? 0
-    };
+  async importPackage() {
+    throw new Error('资源包模块尚未初始化。');
   },
 
   clearLoadedPackage(_context) {
-    // TODO: 在此清理整包导入缓存
   },
 
-  async exportPhysicsArchive(request) {
-    // TODO: 在此生成并导出 .mcpack / .zip（内部包含哪些文件完全由你的业务实现决定）
-    const ext = request.options.format;
-    const outputLabel = `${request.options.fileName}.${ext}`;
-    return {
-      success: true,
-      outputLabel,
-      message: `已导出：${outputLabel}`
-    };
+  async exportPhysicsArchive() {
+    throw new Error('资源包模块尚未初始化。');
   }
 };
 

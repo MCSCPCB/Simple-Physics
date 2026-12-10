@@ -1,0 +1,206 @@
+import { PHYSICS_SCHEMA_VERSION } from '../constants';
+import {
+  createDefaultGroupPhysics, createDefaultProjectDocument,
+  createConstraintObject, createForceFieldObject, createPinZoneObject
+} from '../presets/physics-presets';
+import type { PhysicsProjectDocument } from '../types/physics';
+
+export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+const object = (value: unknown): value is Record<string, any> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+function fail(path: string, reason: string): never { throw new Error(`物理配置 ${path}：${reason}`); }
+const safeKey = (key: string) => key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
+
+// Merge only known fields; never keep references to the imported object.
+function merge(template: any, input: any, path: string): any {
+  if (input === undefined) return clone(template);
+  if (Array.isArray(template)) {
+    if (!Array.isArray(input)) return fail(path, '需要数组');
+    return input.map((v, i) => {
+      if (typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) {
+        return fail(`${path}[${i}]`, '需要字符串或有限数值');
+      }
+      return v;
+    });
+  }
+  if (object(template)) {
+    if (!object(input)) return fail(path, '需要对象');
+    return Object.fromEntries(Object.keys(template).map(k => [k, merge(template[k], input[k], `${path}.${k}`)]));
+  }
+  if (typeof input !== typeof template || typeof input === 'number' && !Number.isFinite(input)) {
+    return fail(path, `需要${typeof template === 'number' ? '有限数值' : typeof template}`);
+  }
+  return input;
+}
+
+function bounds(value: number, path: string, min: number, max: number, integer = false): void {
+  if (value < min || value > max || integer && !Number.isInteger(value)) {
+    fail(path, `范围应为 ${min}–${max}${integer ? '（整数）' : ''}`);
+  }
+}
+function choice(value: string, options: string[], path: string): void {
+  if (!options.includes(value)) fail(path, `未知值 ${value}`);
+}
+
+export function normalizeDocument(input: unknown): PhysicsProjectDocument {
+  if (!object(input)) return fail('', '需要 JSON 对象');
+  if (input.schemaVersion !== undefined && input.schemaVersion !== PHYSICS_SCHEMA_VERSION) {
+    return fail('schemaVersion', `不支持版本 ${input.schemaVersion}`);
+  }
+  const result = createDefaultProjectDocument();
+  result.world = merge(result.world, input.world, 'world');
+  const w = result.world;
+  bounds(w.unitsPerMeter, 'world.unitsPerMeter', 0.001, 100000);
+  bounds(w.timeScale, 'world.timeScale', 0, 10);
+  choice(w.virtualGround.mode, ['plane', 'terrain'], 'world.virtualGround.mode');
+  bounds(w.virtualGround.friction, 'world.virtualGround.friction', 0, 10);
+  bounds(w.virtualGround.bounciness, 'world.virtualGround.bounciness', 0, 1);
+  bounds(w.virtualGround.terrain.seed, 'world.virtualGround.terrain.seed', 0, 1000000, true);
+  bounds(w.virtualGround.terrain.amplitude, 'world.virtualGround.terrain.amplitude', 0, 128);
+  bounds(w.virtualGround.terrain.scale, 'world.virtualGround.terrain.scale', 1, 256);
+  bounds(w.virtualGround.terrain.roughness, 'world.virtualGround.terrain.roughness', 0, 1);
+  bounds(w.substepsPerFrame, 'world.substepsPerFrame', 1, 20, true);
+  bounds(w.solverIterations, 'world.solverIterations', 1, 20, true);
+  if (!Array.isArray(w.gravity) || w.gravity.length !== 3 || w.gravity.some(n => !Number.isFinite(n))) {
+    fail('world.gravity', '需要三个有限数值');
+  }
+  if (input.groups !== undefined && !object(input.groups)) fail('groups', '需要对象');
+  for (const [id, raw] of Object.entries(input.groups ?? {})) {
+    if (!safeKey(id)) fail('groups', '非法组标识');
+    const g = merge(createDefaultGroupPhysics(id), raw, `groups.${id}`);
+    g.groupUuid = id;
+    for(const collider of [g.rigidBody,g.collision])for(const key of ['colliderPosition','colliderRotation']){
+      if(collider[key].length!==3)fail(id,`${key} 需要三个分量`);
+    }
+    choice(g.rigidBody.type, ['active', 'passive'], `${id}.type`);
+    choice(g.rigidBody.collisionShape, ['box', 'sphere', 'capsule', 'cylinder', 'cone', 'convex_hull', 'mesh', 'compound'], `${id}.collisionShape`);
+    bounds(g.rigidBody.mass, `${id}.mass`, 0.000001, 1e9);
+    for (const k of ['friction', 'bounciness', 'dampingTranslation', 'dampingRotation']) bounds(g.rigidBody[k], `${id}.${k}`, 0, 1);
+    for (const k of ['collisionMargin', 'deactivateLinearVelocity', 'deactivateAngularVelocity']) bounds(g.rigidBody[k], `${id}.${k}`, 0, 1e6);
+    if (g.rigidBody.collisionCollections.some((n: number) => !Number.isInteger(n) || n < 1 || n > 8)) fail(id, '碰撞集合应为 1–8');
+    for (const k of ['subdivisionsU', 'subdivisionsV']) bounds(g.cloth[k], `${id}.cloth.${k}`, 1, 64, true);
+    for (const k of ['manualWidth', 'manualHeight', 'vertexMass']) bounds(g.cloth[k], `${id}.cloth.${k}`, 0.000001, 1e9);
+    bounds(g.softBody.subdivisions, `${id}.softBody.subdivisions`, 1, 4, true);
+    bounds(g.softBody.volumeStiffness, `${id}.softBody.volumeStiffness`, 0, 1);
+    bounds(g.softBody.mass, `${id}.softBody.mass`, 0.000001, 1e9);
+    bounds(g.softBody.speed, `${id}.softBody.speed`, 0, 2);
+    for (const k of ['goalStrengthDefault','goalStrengthMin','goalStrengthMax','goalStiffness','goalDamping','pull','push','damp','bending']) {
+      bounds(g.softBody[k], `${id}.softBody.${k}`, 0, 1);
+    }
+    if (g.softBody.goalStrengthMin > g.softBody.goalStrengthMax) fail(id, '目标强度下限不能超过上限');
+    bounds(g.cloth.pinStiffness, `${id}.cloth.pinStiffness`, 0, 1);
+    bounds(g.cloth.shrinkFactor, `${id}.cloth.shrinkFactor`, -0.5, 0.9);
+    bounds(g.cloth.airDamping, `${id}.cloth.airDamping`, 0, 100);
+    bounds(g.cloth.qualitySteps, `${id}.cloth.qualitySteps`, 1, 32, true);
+    bounds(g.cloth.collisions.quality, `${id}.cloth.collisions.quality`, 1, 12, true);
+    bounds(g.cloth.collisions.selfBudget, `${id}.cloth.collisions.selfBudget`, 1, 2048, true);
+    bounds(g.softBody.selfCollisionBudget, `${id}.softBody.selfCollisionBudget`, 1, 2048, true);
+    for (const n of Object.values(g.cloth.stiffness)) bounds(n as number, `${id}.cloth.stiffness`, 0, 10000);
+    for (const n of Object.values(g.cloth.damping)) bounds(n as number, `${id}.cloth.damping`, 0, 10000);
+    choice(g.cloth.planeAxis, ['auto','xy','yz','xz'], `${id}.cloth.planeAxis`);
+    bounds(g.cloth.edgePins.depthRatio, `${id}.cloth.edgePins.depthRatio`, .01, .5);
+    for (const k of ['distanceMin','friction','selfDistanceMin','selfFriction']) bounds(g.cloth.collisions[k], `${id}.cloth.collisions.${k}`, 0, 100);
+    for (const k of ['friction','aeroFactor']) bounds(g.softBody[k], `${id}.softBody.${k}`, 0, 100);
+    bounds(g.softBody.length, `${id}.softBody.length`, -90, 1000);
+    for(const k of ['ballSize','ballStiff','ballDamp'])bounds(g.softBody[k],`${id}.softBody.${k}`,0,k==='ballSize'?10:1);
+    for(const w of [g.cloth.fieldWeights,g.softBody.fieldWeights])
+      for(const [key,value]of Object.entries(w))bounds(value as number,`${id}.fieldWeights.${key}`,0,100);
+    for (const k of ['thicknessOuter','thicknessInner','friction','damping','stickiness','fieldAbsorption']) bounds(g.collision[k], `${id}.collision.${k}`, 0, 100);
+    if ([g.rigidBody.enabled, g.cloth.enabled, g.softBody.enabled].filter(Boolean).length > 1) {
+      fail(id, '同一组只能由一种模拟组件驱动');
+    }
+    result.groups[id] = g;
+  }
+  if (input.virtualObjects !== undefined && !Array.isArray(input.virtualObjects)) fail('virtualObjects', '需要数组');
+  const ids = new Set<string>();
+  result.virtualObjects = (input.virtualObjects ?? []).map((raw: any, index: number) => {
+    if (!object(raw) || typeof raw.id !== 'string' || !safeKey(raw.id) || ids.has(raw.id)) fail(`virtualObjects[${index}]`, '无效或重复标识');
+    ids.add(raw.id);
+    const template = raw.kind === 'constraint' ? createConstraintObject(raw.id, '', 'hinge', '', '')
+      : raw.kind === 'force_field' ? createForceFieldObject(raw.id, '', 'wind')
+      : raw.kind === 'pin_zone' ? createPinZoneObject(raw.id, '', '') : fail(`virtualObjects[${index}]`, '未知对象类型');
+    const value = merge(template, raw, `virtualObjects[${index}]`);
+    for (const key of ['position', 'rotation', 'scale']) {
+      if (value[key].length !== 3 || value[key].some((n: unknown) => typeof n !== 'number' || !Number.isFinite(n))) fail(raw.id, `${key} 需要三个有限数值`);
+    }
+    if(value.kind==='pin_zone'){
+      choice(value.shape,['box','sphere','capsule'],`${raw.id}.shape`);
+      bounds(value.radius,`${raw.id}.radius`,0,10000);bounds(value.weight,`${raw.id}.weight`,0,1);
+      bounds(value.falloff,`${raw.id}.falloff`,0,10000);
+      value.scale.forEach((n:number)=>bounds(n,`${raw.id}.scale`,.000001,10000));
+    }
+    if(value.kind==='force_field'){
+      choice(value.fieldType,['wind','force','vortex','turbulence','magnetic','drag','harmonic'],`${raw.id}.fieldType`);
+      choice(value.shape,['point','plane','line'],`${raw.id}.shape`);
+      choice(value.falloffType,['sphere','tube','cone'],`${raw.id}.falloffType`);
+      bounds(value.strength,`${raw.id}.strength`,-100,100);
+      for(const key of ['flow','noiseAmount','falloffPower','vortexInflow'])bounds(value[key],`${raw.id}.${key}`,0,100);
+      for(const key of ['minDistance','maxDistance'])bounds(value[key],`${raw.id}.${key}`,0,100000);
+      bounds(value.turbulenceSize,`${raw.id}.turbulenceSize`,.001,10000);
+      bounds(value.seed,`${raw.id}.seed`,0,1000000,true);
+      value.scale.forEach((n:number)=>bounds(n,`${raw.id}.scale`,.000001,10000));
+      if(value.useMinDistance&&value.useMaxDistance&&value.minDistance>value.maxDistance)fail(raw.id,'力场最小距离不能超过最大距离');
+    }
+    if(value.kind==='constraint'){
+      choice(value.constraintType,['fixed','point','hinge','slider','piston','generic','generic_spring','motor'],`${raw.id}.constraintType`);
+      for(const axes of [value.linearLimits,value.angularLimits])for(const limit of Object.values(axes) as any[]){
+        if(limit.enabled&&limit.lower>limit.upper)fail(raw.id,'约束下限不能超过上限');
+      }
+      for(const axes of [value.linearSprings,value.angularSprings])for(const spring of Object.values(axes) as any[]){
+        bounds(spring.stiffness,`${raw.id}.stiffness`,0,1e6);bounds(spring.damping,`${raw.id}.damping`,0,1e6);
+      }
+    }
+    return value;
+  });
+  if (input.bindings !== undefined) {
+    if (!object(input.bindings)) fail('bindings', '需要对象');
+    result.bindings = {};
+    for (const [id, b] of Object.entries(input.bindings)) {
+      if (!safeKey(id) || !object(b) || typeof b.name !== 'string' || typeof b.path !== 'string') fail('bindings', '无效骨骼绑定');
+      result.bindings[id] = { name: b.name, path: b.path };
+    }
+  }
+  return result;
+}
+
+export interface BoneBinding { uuid: string; name: string; path: string }
+
+// UUIDs survive bbmodel saves. Geometry imports get new UUIDs, so match unique
+// hierarchy paths, then unique names. Ambiguity is an error, never a guess.
+export function remapDocument(document: PhysicsProjectDocument, bones: BoneBinding[]): PhysicsProjectDocument {
+  const result = clone(document);
+  const map = new Map<string, string>();
+  for (const id of Object.keys(result.groups)) {
+    if (bones.some(b => b.uuid === id)) { map.set(id, id); continue; }
+    const binding = result.bindings?.[id];
+    if (!binding) fail(id, '找不到原组，也没有可用于重新绑定的骨骼名称');
+    let candidates = bones.filter(b => b.path === binding.path);
+    if (candidates.length !== 1) candidates = bones.filter(b => b.name === binding.name);
+    if (candidates.length !== 1) fail(binding.name, '无法唯一匹配骨骼');
+    if ([...map.values()].includes(candidates[0].uuid)) fail(binding.name, '多个配置指向同一骨骼');
+    map.set(id, candidates[0].uuid);
+  }
+  // References can point to groups without an enabled physics component.
+  for (const [id, binding] of Object.entries(result.bindings ?? {})) {
+    if (map.has(id)) continue;
+    const exact = bones.filter(b => b.uuid === id || b.path === binding.path);
+    if (exact.length === 1) map.set(id, exact[0].uuid);
+    else {
+      const byName = bones.filter(b => b.name === binding.name);
+      if (byName.length === 1) map.set(id, byName[0].uuid);
+    }
+  }
+  const ref = (id: string) => !id ? '' : map.get(id) ?? (bones.some(b => b.uuid === id) ? id : fail(id, '引用的骨骼不存在'));
+  result.groups = Object.fromEntries(Object.entries(result.groups).map(([id, g]) => {
+    g.groupUuid = ref(id);
+    g.cloth.edgePins.targetGroupUuid = ref(g.cloth.edgePins.targetGroupUuid);
+    return [g.groupUuid, g];
+  }));
+  for (const v of result.virtualObjects) {
+    v.parentGroupUuid = ref(v.parentGroupUuid);
+    if (v.kind === 'constraint') { v.objectAUuid = ref(v.objectAUuid); v.objectBUuid = ref(v.objectBUuid); }
+    if (v.kind === 'pin_zone') v.followGroupUuid = ref(v.followGroupUuid);
+  }
+  result.bindings = Object.fromEntries(bones.map(b => [b.uuid, { name: b.name, path: b.path }]));
+  return result;
+}

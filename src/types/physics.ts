@@ -34,6 +34,8 @@ export interface RigidBodyConfig {
   mass: number;
   /** 碰撞形状 */
   collisionShape: CollisionShape;
+  colliderPosition: Vec3;
+  colliderRotation: Vec3;
   /** 碰撞来源（最终 / 基础 / 变形） */
   collisionSource: 'base' | 'deform' | 'final';
   /** 表面响应：摩擦力 (0~1) */
@@ -123,6 +125,8 @@ export interface ClothConfig {
     selfCollisions: boolean;
     selfDistanceMin: number;
     selfFriction: number;
+    /** 每子步最多检查的粒子对数；仅在同一柔体组内检测。 */
+    selfBudget: number;
   };
   /** 力场权重 */
   fieldWeights: FieldWeights;
@@ -132,6 +136,10 @@ export interface ClothConfig {
 export interface SoftBodyConfig {
   enabled: boolean;
   preset: string;
+  /** 导出时每条方块边的细分数；源模型保持不变。 */
+  subdivisions: number;
+  /** 四面体体积保持刚度，0 表示关闭。 */
+  volumeStiffness: number;
   /** 物体：摩擦与质量 */
   friction: number;
   mass: number;
@@ -159,6 +167,7 @@ export interface SoftBodyConfig {
   aeroFactor: number;
   /** 刚度 / 自碰撞 */
   useSelfCollision: boolean;
+  selfCollisionBudget: number;
   ballSize: number;
   ballStiff: number;
   ballDamp: number;
@@ -172,6 +181,8 @@ export interface CollisionConfig {
   preset: string;
   /** 碰撞体几何近似形状 */
   shape: 'auto_cubes' | 'box' | 'sphere' | 'capsule';
+  colliderPosition: Vec3;
+  colliderRotation: Vec3;
   /** 阻尼（柔体与布料） */
   damping: number;
   /** 外表面厚度 */
@@ -198,6 +209,9 @@ export interface FieldWeights {
   force: number;
   vortex: number;
   turbulence: number;
+  magnetic: number;
+  drag: number;
+  harmonic: number;
 }
 
 /** 单个 Group（骨骼组）挂载的全部物理组件集合 */
@@ -344,16 +358,23 @@ export interface PhysicsWorldConfig {
   useGravity: boolean;
   /** 重力向量 (m/s^2)，默认 [0, -9.81, 0] */
   gravity: Vec3;
-  /** 虚拟地面 */
+  /** 地面模式：完整平面 / 真实地形（按游戏内地形计算，预览时使用噪声地形模拟） */
   virtualGround: {
     enabled: boolean;
+    mode: 'plane' | 'terrain';
     heightY: number;
     friction: number;
     bounciness: number;
+    terrain: {
+      seed: number;
+      amplitude: number;
+      scale: number;
+      roughness: number;
+    };
   };
   /** 时间倍率（速率） */
   timeScale: number;
-  /** 子步/秒 */
+  /** 每游戏刻（1/20 秒）的子步数；1/2/3 分别对应 20/40/60 Hz。 */
   substepsPerFrame: number;
   /** 求解器迭代次数 */
   solverIterations: number;
@@ -412,6 +433,8 @@ export interface PreviewSessionState {
 export type PackageSourceKind = 'folder' | 'zip' | 'mcpack' | 'mcaddon';
 
 export interface LoadedPackageContext {
+  /** 内存中的资源包会话；绝不把原始文件内容放进 Vue 响应式状态。 */
+  sessionId?: string;
   /** 当前是否处于整包模式 */
   active: boolean;
   /** 导入来源类型 */
@@ -431,6 +454,8 @@ export interface LoadedPackageContext {
 export type ExportArchiveFormat = 'mcpack' | 'zip';
 
 export interface ExportPhysicsOptions {
+  targetIdentifier?: string;
+  targetKind?: 'entity' | 'attachable';
   /** 导出格式（必选 .mcpack 或 .zip） */
   format: ExportArchiveFormat;
   /** 导出文件名（不含扩展名） */
@@ -454,4 +479,6 @@ export interface PhysicsProjectDocument {
   groups: Record<string, GroupPhysicsData>;
   /** 独立虚拟对象列表 */
   virtualObjects: VirtualPhysicsObject[];
+  /** Portable binding metadata for importing a config into a reloaded geometry. */
+  bindings?: Record<string, { name: string; path: string }>;
 }

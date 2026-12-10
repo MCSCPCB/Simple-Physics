@@ -1,9 +1,10 @@
 {
   "name": "simple-physics",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Simple Physics - 面向基岩版实体的 Blockbench 物理插件前端空壳（Blender 风格）",
+  "description": "Simple Physics - Blockbench 基岩版 Molang 物理插件",
   "scripts": {
+    "test": "node scripts/test.mjs",
     "build": "node esbuild.config.mjs",
     "watch": "node esbuild.config.mjs --watch",
     "typecheck": "tsc --noEmit"
@@ -12,5 +13,8 @@
     "blockbench-types": "^5.2.1",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.3"
+  },
+  "dependencies": {
+    "jszip": "3.10.1"
   }
 }

@@ -3,11 +3,50 @@ export const PLUGIN_STYLES = /* css */ `
    Simple Physics - 仅做布局补充，所有控件外观直接继承 Blockbench 5.x 原生样式
    ========================================================================== */
 
+/* 物理模式下锁定原生时间线与动画列表为只读查看：禁止操作关键帧与修改动画，保留滚动查看与播放头拖动 */
+body.sp_physics_mode #timeline_body_inner,
+body.sp_physics_mode #timeline_body_inner *,
+body.sp_physics_mode #timeline_endbracket,
+body.sp_physics_mode #timeline_graph_editor {
+  pointer-events: none !important;
+}
+
+body.sp_physics_mode #timeline_body .channel_head .text_button,
+body.sp_physics_mode #timeline_body .animator_close_button,
+body.sp_physics_mode #panel_animations .toolbar_wrapper,
+body.sp_physics_mode #panel_animations .animation > .tool,
+body.sp_physics_mode #panel_animations .animation > .in_list_button {
+  display: none !important;
+}
+
+body.sp_physics_mode #timeline_body .keyframe {
+  opacity: 0.65;
+}
+
+/* Blockbench Panel.update() keeps a fixed sidebar height even when folded.
+   Let the native tab bar determine the folded height, including native panels
+   and panels used as tab hosts. Floating/top/bottom sizes stay under Panel control. */
+body.sp_physics_mode .sidebar > .panel_container.folded {
+  flex: 0 0 auto;
+  height: auto !important;
+  min-height: 0;
+}
+
+/* Panel adds panel_vue_wrapper to the Vue root itself. The native grow rule
+   makes that root a clipped flex column; only its child should own scrolling. */
+.sp_panel_shell {
+  min-width: 0;
+}
+
 /* 通用面板内边距（对齐 .panel > .form 的 8px 边距） */
 .sp_panel_body {
   padding: 6px 8px 10px;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
 
 /* 对齐 Blockbench 原生 .dialog_bar.form_bar 的单行参数 */
@@ -203,6 +242,17 @@ export const PLUGIN_STYLES = /* css */ `
   white-space: nowrap;
 }
 
+/* 条件子参数块（对齐 Blender 子属性缩进与 Blockbench 边框令牌，避免多余折叠层） */
+.sp_subblock {
+  margin: 2px 0 8px 10px;
+  padding: 2px 0 0 10px;
+  border-left: 2px solid var(--color-border);
+}
+
+.sp_subblock > .sp_bar:last-child {
+  margin-bottom: 0;
+}
+
 /* 分组折叠节（对齐 Blockbench 原生极简分隔线与小标题） */
 .sp_section {
   border-top: 1px solid var(--color-border);
@@ -237,6 +287,11 @@ export const PLUGIN_STYLES = /* css */ `
 }
 
 /* 面板列表（复用 Blockbench 原生 .animation 列表项风格） */
+.sp_object_list {
+  margin: -6px -8px 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
 .sp_list {
   list-style: none;
   margin: 0;
@@ -326,9 +381,9 @@ export const PLUGIN_STYLES = /* css */ `
 }
 
 /* 碰撞集合 1~8 格 */
-.sp_coll_row {
+.sp_bar > .sp_coll_row {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 3px;
   width: 100%;
 }
@@ -352,63 +407,7 @@ export const PLUGIN_STYLES = /* css */ `
   color: var(--color-accent_text);
 }
 
-/* 底部物理时间线控制条（完全复刻 #timeline_header 外观与节奏） */
-.sp_timeline_wrap {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background-color: var(--color-ui);
-}
-
-.sp_timeline_head {
-  height: 32px;
-  display: flex;
-  align-items: center;
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-  background-color: var(--color-ui);
-}
-
-.sp_timeline_corner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px;
-  min-width: 144px;
-  height: 100%;
-  border-right: 1px solid var(--color-border);
-  font-family: var(--font-code);
-  color: var(--color-text);
-  flex-shrink: 0;
-}
-
-.sp_timeline_corner span.muted {
-  color: var(--color-subtle_text);
-}
-
-.sp_timeline_controls {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.sp_timeline_body {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
-  background-color: var(--color-back);
-  color: var(--color-subtle_text);
-  gap: 12px;
-  overflow-x: auto;
-}
-
-/* 独立预览窗口 */
+/* 物理预览窗口 */
 .sp_preview_wrap {
   display: flex;
   flex-direction: column;
@@ -485,6 +484,7 @@ export const PLUGIN_STYLES = /* css */ `
 /* 原生面板顶部工具栏容器微调 */
 .sp_panel_toolbar {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 2px;
   padding: 2px 6px;

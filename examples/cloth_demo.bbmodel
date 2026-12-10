@@ -1,0 +1,338 @@
+{
+  "meta": {
+    "format_version": "4.10",
+    "model_format": "bedrock",
+    "box_uv": false
+  },
+  "name": "simple_physics_cloth_demo",
+  "model_identifier": "simple_physics_cloth_demo",
+  "visible_box": [
+    4,
+    4,
+    1
+  ],
+  "resolution": {
+    "width": 16,
+    "height": 16
+  },
+  "textures": [
+    {
+      "uuid": "55555555-5555-4555-8555-555555555555",
+      "name": "demo.png",
+      "id": "0",
+      "mode": "bitmap",
+      "source": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAK0lEQVR4nGPQ8I7/7zN7JxyTymegRDOIz0CJZrgLKPEGw2gYjIbBaBiAMQCB92uf+QS4vwAAAABJRU5ErkJggg==",
+      "width": 16,
+      "height": 16,
+      "uv_width": 16,
+      "uv_height": 16
+    }
+  ],
+  "elements": [
+    {
+      "name": "animated_body",
+      "type": "cube",
+      "uuid": "00000201-1111-4111-8111-000000000201",
+      "from": [
+        -4,
+        10,
+        -2
+      ],
+      "to": [
+        4,
+        22,
+        2
+      ],
+      "origin": [
+        0,
+        16,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "box_uv": false,
+      "autouv": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "name": "cloth",
+      "type": "cube",
+      "uuid": "00000202-1111-4111-8111-000000000202",
+      "from": [
+        -4,
+        8,
+        3.1
+      ],
+      "to": [
+        4,
+        22,
+        3.6
+      ],
+      "origin": [
+        0,
+        15,
+        3.35
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "box_uv": false,
+      "autouv": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        }
+      }
+    }
+  ],
+  "outliner": [
+    {
+      "name": "body",
+      "uuid": "00000101-1111-4111-8111-000000000101",
+      "origin": [
+        0,
+        22,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "children": [
+        "00000201-1111-4111-8111-000000000201",
+        {
+          "name": "cloth",
+          "uuid": "00000102-1111-4111-8111-000000000102",
+          "origin": [
+            0,
+            22,
+            3.35
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "children": [
+            "00000202-1111-4111-8111-000000000202"
+          ]
+        }
+      ]
+    }
+  ],
+  "animations": [
+    {
+      "uuid": "00000301-1111-4111-8111-000000000301",
+      "name": "animation.simple_physics.demo.sway",
+      "loop": "loop",
+      "length": 4,
+      "animators": {
+        "00000101-1111-4111-8111-000000000101": {
+          "name": "body",
+          "type": "bone",
+          "keyframes": [
+            {
+              "uuid": "00000310-1111-4111-8111-000000000310",
+              "channel": "rotation",
+              "time": 0,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ]
+            },
+            {
+              "uuid": "00000311-1111-4111-8111-000000000311",
+              "channel": "rotation",
+              "time": 1,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": "15",
+                  "y": "0",
+                  "z": "20"
+                }
+              ]
+            },
+            {
+              "uuid": "00000312-1111-4111-8111-000000000312",
+              "channel": "rotation",
+              "time": 2,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ]
+            },
+            {
+              "uuid": "00000313-1111-4111-8111-000000000313",
+              "channel": "rotation",
+              "time": 3,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": "-15",
+                  "y": "0",
+                  "z": "-20"
+                }
+              ]
+            },
+            {
+              "uuid": "00000314-1111-4111-8111-000000000314",
+              "channel": "rotation",
+              "time": 4,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "simple_physics": {
+    "schemaVersion": 1,
+    "groups": {
+      "00000101-1111-4111-8111-000000000101": {
+        "collision": {
+          "enabled": true
+        }
+      },
+      "00000102-1111-4111-8111-000000000102": {
+        "cloth": {
+          "enabled": true,
+          "subdivisionsU": 4,
+          "subdivisionsV": 6,
+          "planeAxis": "xy",
+          "edgePins": {
+            "top": true,
+            "targetGroupUuid": "00000101-1111-4111-8111-000000000101"
+          }
+        }
+      }
+    }
+  }
+}

@@ -64,31 +64,29 @@ function pickArchiveCrossPlatform(
   extensions: string[],
   typeLabel: string
 ): Promise<Filesystem.FileResult | null> {
+  // The desktop picker is synchronous when readtype is none. Its callback is
+  // not invoked on cancellation (Blockbench file_system.ts).
+  if (!Blockbench.isWeb) {
+    let picked: Filesystem.FileResult | null = null;
+    Blockbench.import({ resource_id: 'simple_physics_package', type: typeLabel, extensions,
+      readtype: 'none', multiple: false, title: `导入${typeLabel}` }, (files: Filesystem.FileResult[]) => { picked = files?.[0] ?? null; });
+    return Promise.resolve(picked);
+  }
   return new Promise(resolve => {
-    Blockbench.import(
-      {
-        resource_id: 'simple_physics_package',
-        type: typeLabel,
-        extensions,
-        readtype: 'none',
-        multiple: false,
-        title: `导入${typeLabel}`
-      },
-      (files: Filesystem.FileResult[]) => {
-        if (!files || files.length === 0) {
-          resolve(null);
-          return;
-        }
-        resolve(files[0]);
-      }
-    );
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = extensions.map(ext => '.' + ext).join(',');
+    input.style.display = 'none';
+    const finish = (file?: File) => { input.remove(); resolve(file ? { name: file.name, path: '', browser_file: file } : null); };
+    input.addEventListener('change', () => finish(input.files?.[0]), { once: true });
+    input.addEventListener('cancel', () => finish(), { once: true });
+    document.body.appendChild(input); input.click();
   });
 }
 
 const IMPORT_DIALOG_TEMPLATE = /* html */ `
 <div class="sp_dialog_wrap">
   <p style="margin:0 0 8px;color:var(--color-subtle_text);">
-    选择要导入的资源包或附加包。
+    选择要导入的资源包或附加包
   </p>
 
   <div class="sp_import_grid">
@@ -163,9 +161,9 @@ export function openPackageImportDialog(): void {
             files = folderRes.files;
           } else {
             const labelMap: Record<Exclude<PackageSourceKind, 'folder'>, string> = {
-              mcpack: '资源包 (.mcpack)',
-              mcaddon: '附加包 (.mcaddon)',
-              zip: '压缩包 (.zip)'
+              mcpack: 'Bedrock 版资源包（.mcpack）',
+              mcaddon: 'Bedrock 版附加包（.mcaddon）',
+              zip: 'ZIP 压缩包（.zip）'
             };
             const picked = await pickArchiveCrossPlatform([kind], labelMap[kind]);
             if (!picked) return;
@@ -182,6 +180,7 @@ export function openPackageImportDialog(): void {
           });
 
           if (!result.success) {
+            if (result.cancelled) return;
             Blockbench.showMessageBox({
               title: '错误',
               message: result.message || '导入失败。',
@@ -191,6 +190,7 @@ export function openPackageImportDialog(): void {
           }
 
           physicsStore.setPackageContext({
+            sessionId: result.sessionId,
             active: true,
             sourceKind: kind,
             displayName,
@@ -201,7 +201,7 @@ export function openPackageImportDialog(): void {
           });
 
           if (result.restoredDocument) {
-            physicsStore.restoreDocument(result.restoredDocument);
+            physicsStore.restoreDocument(result.restoredDocument, result.projectUuid);
           }
 
           Blockbench.showQuickMessage(result.message || `已导入：${displayName}`, 2600);
@@ -251,9 +251,9 @@ export function openPhysicsExportDialog(): void {
 
   const modeSummary = isInject
     ? `目标资源包：${physicsStore.state.packageContext.displayName}`
-    : '导出方式：独立资源包';
+    : '目标资源包：新建独立资源包';
 
-  const statsSummary = `刚体 ${stats.rigidBodies} · 布料 ${stats.cloths} · 软体 ${stats.softBodies} · 碰撞 ${stats.collisions} · 力场 ${stats.forceFields} · 约束 ${stats.constraints} · 钉固 ${stats.pinZones}`;
+  const statsSummary = `刚体 ${stats.rigidBodies}、布料 ${stats.cloths}、软体 ${stats.softBodies}、碰撞 ${stats.collisions}、力场 ${stats.forceFields}、约束 ${stats.constraints}、钉固 ${stats.pinZones}`;
 
   const dialog = new Dialog({
     id: 'simple_physics_export_dialog',
@@ -279,6 +279,15 @@ ${statsSummary}`
           zip: '.zip'
         }
       },
+      target_kind: {
+        type: 'select', label: '目标类型', value: 'entity',
+        options: { entity: '实体', attachable: '附着物' },
+        condition: () => !isInject
+      },
+      target_identifier: {
+        type: 'text', label: '模型标识符', value: '',
+        placeholder: 'minecraft:armor_stand', condition: () => !isInject
+      },
       file_name: {
         label: '文件名',
         type: 'text',
@@ -290,7 +299,7 @@ ${statsSummary}`
         value: true
       },
       overwrite_existing: {
-        label: '覆盖同名文件',
+        label: '覆盖已有物理配置',
         type: 'checkbox',
         value: true,
         condition: () => isInject
@@ -303,6 +312,8 @@ ${statsSummary}`
       void getPackageIOHook()
         .exportPhysicsArchive({
           options: {
+            targetIdentifier: String(result.target_identifier ?? ''),
+            targetKind: result.target_kind === 'attachable' ? 'attachable' : 'entity',
             format,
             fileName: cleanName,
             mode: isInject ? 'inject_package' : 'minimal_standalone',
@@ -314,7 +325,7 @@ ${statsSummary}`
         })
         .then(res => {
           if (res.success) {
-            Blockbench.showQuickMessage(res.message || `已导出：${cleanName}.${format}`, 2800);
+            if (res.message) Blockbench.showQuickMessage(res.message, 2800);
           } else {
             Blockbench.showMessageBox({
               title: '错误',

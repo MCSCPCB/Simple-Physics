@@ -1,0 +1,148 @@
+{
+  "meta": {
+    "format_version": "4.10",
+    "model_format": "bedrock",
+    "box_uv": false
+  },
+  "name": "simple_physics_soft_body_demo",
+  "model_identifier": "simple_physics_soft_body_demo",
+  "visible_box": [
+    4,
+    4,
+    1
+  ],
+  "resolution": {
+    "width": 16,
+    "height": 16
+  },
+  "textures": [
+    {
+      "uuid": "55555555-5555-4555-8555-555555555555",
+      "name": "demo.png",
+      "id": "0",
+      "mode": "bitmap",
+      "source": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAK0lEQVR4nGPQ8I7/7zN7JxyTymegRDOIz0CJZrgLKPEGw2gYjIbBaBiAMQCB92uf+QS4vwAAAABJRU5ErkJggg==",
+      "width": 16,
+      "height": 16,
+      "uv_width": 16,
+      "uv_height": 16
+    }
+  ],
+  "elements": [
+    {
+      "name": "jelly",
+      "type": "cube",
+      "uuid": "00000203-1111-4111-8111-000000000203",
+      "from": [
+        -3,
+        12,
+        -3
+      ],
+      "to": [
+        3,
+        18,
+        3
+      ],
+      "origin": [
+        0,
+        15,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "box_uv": false,
+      "autouv": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            8,
+            12
+          ],
+          "texture": 0
+        }
+      }
+    }
+  ],
+  "outliner": [
+    {
+      "name": "jelly",
+      "uuid": "00000103-1111-4111-8111-000000000103",
+      "origin": [
+        0,
+        15,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "children": [
+        "00000203-1111-4111-8111-000000000203"
+      ]
+    }
+  ],
+  "simple_physics": {
+    "schemaVersion": 1,
+    "groups": {
+      "00000103-1111-4111-8111-000000000103": {
+        "softBody": {
+          "enabled": true,
+          "subdivisions": 2,
+          "useGoal": false,
+          "volumeStiffness": 1
+        }
+      }
+    }
+  }
+}

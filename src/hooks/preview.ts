@@ -18,7 +18,7 @@ export type PreviewTestImpulseKind = 'shake' | 'wind_gust' | 'drop' | 'explode';
 
 export interface PreviewMountContext {
   target: PreviewMountTarget;
-  /** 留空预览窗口内的画布挂载 DOM 容器（你可以在里面挂 Three.js / WebGL / Canvas） */
+  /** 独立预览窗口中的原生 Preview 容器。 */
   container: HTMLElement | null;
   /** 当前展示图层规范开关 */
   display: PreviewDisplayOptions;
@@ -29,10 +29,13 @@ export interface PreviewMountContext {
 /**
  * 业务接入接口：实时物理预览
  *
- * 当前为空壳实现，所有 UI 按钮、独立预览空窗口、显示图层开关、播放控制条均已接通到这里。
- * 你后续只需要填充下方方法，无需修改任何界面代码。
+ * 由 runtime/preview.ts 实现。播放和单步共享 onAdvance；渲染器不另开求解时钟。
  */
 export interface IPhysicsPreviewHook {
+  /** 唯一的模拟推进入口：固定时间步，播放与单步共用。 */
+  onAdvance(dt: number): void;
+  /** 改变动画输入时间并重绘，保留正在运行或暂停的物理状态。 */
+  onSeek(time: number): void;
   /** 独立预览窗口打开或物理模式激活时触发 */
   onMount(ctx: PreviewMountContext): void;
   /** 独立预览窗口关闭或退出物理模式时触发 */
@@ -41,8 +44,6 @@ export interface IPhysicsPreviewHook {
   onResize(target: PreviewMountTarget, width: number, height: number): void;
   /** 播放 / 暂停 / 停止状态切换时触发 */
   onPlaybackChange(state: PreviewPlaybackState, speed: number): void;
-  /** 单步前进一帧时触发 */
-  onStepFrame(frame: number): void;
   /** 重置物理状态到初始姿势时触发 */
   onReset(): void;
   /** 预览窗口显示图层开关变化时触发（规定好应显示/隐藏哪些可视化元素） */
@@ -51,39 +52,24 @@ export interface IPhysicsPreviewHook {
   onTriggerTestImpulse(kind: PreviewTestImpulseKind): void;
   /** 任意物理参数、虚拟对象或物理世界配置变更时触发 */
   onDocumentUpdated(document: PhysicsProjectDocument): void;
+  /** Selection only redraws editing helpers, preserving the running solver. */
+  onSelectionChange?(): void;
 }
 
 /**
- * 默认留空实现（直接在此处填写你的预览实现，或通过 setPhysicsPreviewHook 替换）
+ * 生命周期尚未挂载时允许重置/清理；执行模拟须先注册运行模块。
  */
 export const defaultPhysicsPreviewHook: IPhysicsPreviewHook = {
-  onMount(_ctx) {
-    // TODO: 在此挂载你的实时物理预览渲染器
-  },
-  onUnmount(_target) {
-    // TODO: 在此释放预览渲染资源与事件监听
-  },
-  onResize(_target, _width, _height) {
-    // TODO: 在此同步预览画布与相机宽高比
-  },
-  onPlaybackChange(_state, _speed) {
-    // TODO: 在此控制物理预览循环播放 / 暂停 / 停止
-  },
-  onStepFrame(_frame) {
-    // TODO: 在此推进单步预览模拟
-  },
-  onReset() {
-    // TODO: 在此重置物理模拟状态
-  },
-  onDisplayOptionsChange(_display) {
-    // TODO: 根据 display 开关控制模型、布料小块、碰撞体、约束、力场、钉固区、虚拟地面、调试矢量的可见性
-  },
-  onTriggerTestImpulse(_kind) {
-    // TODO: 在此给预览场景施加一个测试扰动
-  },
-  onDocumentUpdated(_document) {
-    // TODO: 在此响应参数面板的最新物理配置变更
-  }
+  onAdvance() { throw new Error('物理预览尚未初始化。'); },
+  onSeek() { throw new Error('物理预览尚未初始化。'); },
+  onMount() {},
+  onUnmount() {},
+  onResize() {},
+  onPlaybackChange(state) { if (state === 'playing') throw new Error('物理预览尚未初始化。'); },
+  onReset() {},
+  onDisplayOptionsChange() {},
+  onTriggerTestImpulse() { throw new Error('物理预览尚未初始化。'); },
+  onDocumentUpdated() {}
 };
 
 let activePreviewHook: IPhysicsPreviewHook = defaultPhysicsPreviewHook;

@@ -22,17 +22,17 @@ const COMPONENT_TABS: Array<{
 ];
 
 const PANEL_TEMPLATE = /* html */ `
-<div class="sp_panel_body">
-  <!-- 当前选中分组信息（对齐大纲选中项，不放多余装饰） -->
+<div class="sp_panel_shell">
+ <div class="sp_panel_body">
+  <!-- 当前选中分组信息 -->
   <div class="sp_group_header" v-if="selectedSummary">
     <i class="material-icons">folder</i>
     <span class="sp_group_name" :title="selectedSummary.name">{{ selectedSummary.name }}</span>
-    <span class="sp_group_meta">{{ selectedSummary.cubeCount }} 个块</span>
+    <span class="sp_group_meta">{{ selectedSummary.cubeCount }} 个方块</span>
   </div>
 
   <div class="sp_empty_note" v-if="!selectedGroupConfig">
-    请在大纲中选择一个分组。<br />
-    选中后可为其启用刚体、布料、软体或碰撞属性。
+    请在大纲中选择分组
   </div>
 
   <template v-else>
@@ -91,7 +91,7 @@ const PANEL_TEMPLATE = /* html */ `
         <div class="sp_bar">
           <label>质量</label>
           <div class="sp_field">
-            <input class="dark_bordered" type="number" step="0.1" min="0" v-model.number="selectedGroupConfig.rigidBody.mass" @change="onParamChange" />
+            <input class="dark_bordered" type="number" step="0.1" min="0.01" v-model.number="selectedGroupConfig.rigidBody.mass" @change="onParamChange" />
           </div>
         </div>
 
@@ -103,7 +103,7 @@ const PANEL_TEMPLATE = /* html */ `
         </div>
 
         <div class="sp_bar">
-          <label>动画驱动</label>
+          <label>动画</label>
           <div class="sp_field">
             <input type="checkbox" v-model="selectedGroupConfig.rigidBody.animated" @change="onParamChange" />
           </div>
@@ -160,10 +160,22 @@ const PANEL_TEMPLATE = /* html */ `
               </div>
             </div>
             <div class="sp_bar">
-              <label>启用停用</label>
+              <label>停用</label>
               <div class="sp_field">
                 <input type="checkbox" v-model="selectedGroupConfig.rigidBody.useDeactivation" @change="onParamChange" />
               </div>
+            </div>
+            <div class="sp_bar">
+              <label>初始停用</label>
+              <div class="sp_field"><input type="checkbox" v-model="selectedGroupConfig.rigidBody.startDeactivated" @change="onParamChange" /></div>
+            </div>
+            <div class="sp_bar" v-if="selectedGroupConfig.rigidBody.useDeactivation">
+              <label>线速度阈值</label>
+              <div class="sp_field"><input class="dark_bordered" type="number" min="0" step="0.01" v-model.number="selectedGroupConfig.rigidBody.deactivateLinearVelocity" @change="onParamChange" /></div>
+            </div>
+            <div class="sp_bar" v-if="selectedGroupConfig.rigidBody.useDeactivation">
+              <label>角速度阈值</label>
+              <div class="sp_field"><input class="dark_bordered" type="number" min="0" step="0.01" v-model.number="selectedGroupConfig.rigidBody.deactivateAngularVelocity" @change="onParamChange" /></div>
             </div>
             <div class="sp_bar">
               <label>碰撞集合</label>
@@ -211,29 +223,7 @@ const PANEL_TEMPLATE = /* html */ `
           </div>
         </div>
 
-        <div class="sp_bar">
-          <label>尺寸</label>
-          <div class="sp_field">
-            <select class="bb_select_native" v-model="selectedGroupConfig.cloth.sizeMode" @change="onParamChange">
-              <option value="auto_from_group">自动</option>
-              <option value="manual">自定义</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="sp_bar" v-if="selectedGroupConfig.cloth.sizeMode === 'manual'">
-          <label>宽度</label>
-          <div class="sp_field">
-            <input class="dark_bordered" type="number" step="1" min="1" v-model.number="selectedGroupConfig.cloth.manualWidth" @change="onParamChange" />
-          </div>
-        </div>
-
-        <div class="sp_bar" v-if="selectedGroupConfig.cloth.sizeMode === 'manual'">
-          <label>高度</label>
-          <div class="sp_field">
-            <input class="dark_bordered" type="number" step="1" min="1" v-model.number="selectedGroupConfig.cloth.manualHeight" @change="onParamChange" />
-          </div>
-        </div>
+        <div class="sp_bar"><label>尺寸</label><div class="sp_field" style="color:var(--color-subtle_text);">自动</div></div>
 
         <div class="sp_bar">
           <label>平面方向</label>
@@ -360,7 +350,7 @@ const PANEL_TEMPLATE = /* html */ `
             <div class="sp_bar">
               <label>品质步数</label>
               <div class="sp_field">
-                <input class="dark_bordered" type="number" min="1" max="32" step="1" v-model.number="selectedGroupConfig.cloth.qualitySteps" @change="onParamChange" />
+                <input class="dark_bordered" type="number" min="1" max="12" step="1" v-model.number="selectedGroupConfig.cloth.qualitySteps" @change="onParamChange" />
               </div>
             </div>
             <div class="sp_bar">
@@ -382,7 +372,7 @@ const PANEL_TEMPLATE = /* html */ `
               </div>
             </div>
             <div class="sp_bar">
-              <label>物体碰撞</label>
+              <label>对象碰撞</label>
               <div class="sp_field">
                 <input type="checkbox" v-model="selectedGroupConfig.cloth.collisions.objectCollisions" @change="onParamChange" />
               </div>
@@ -391,18 +381,7 @@ const PANEL_TEMPLATE = /* html */ `
               <label>自碰撞</label>
               <div class="sp_field">
                 <input type="checkbox" v-model="selectedGroupConfig.cloth.collisions.selfCollisions" @change="onParamChange" />
-              </div>
-            </div>
-            <div class="sp_bar">
-              <label>重力权重</label>
-              <div class="sp_field">
-                <input class="dark_bordered" type="number" step="0.1" min="0" max="2" v-model.number="selectedGroupConfig.cloth.fieldWeights.gravity" @change="onParamChange" />
-              </div>
-            </div>
-            <div class="sp_bar">
-              <label>风力权重</label>
-              <div class="sp_field">
-                <input class="dark_bordered" type="number" step="0.1" min="0" max="2" v-model.number="selectedGroupConfig.cloth.fieldWeights.wind" @change="onParamChange" />
+                <input v-if="selectedGroupConfig.cloth.collisions.selfCollisions" title="每子步检测上限" class="dark_bordered" type="number" min="1" max="2048" step="1" v-model.number="selectedGroupConfig.cloth.collisions.selfBudget" @change="onParamChange" />
               </div>
             </div>
           </template>
@@ -424,6 +403,18 @@ const PANEL_TEMPLATE = /* html */ `
       </div>
 
       <template v-if="selectedGroupConfig.softBody.enabled">
+        <div class="sp_bar">
+          <label>细分段数</label>
+          <div class="sp_field">
+            <input class="dark_bordered" type="number" min="1" max="4" step="1" v-model.number="selectedGroupConfig.softBody.subdivisions" @change="onParamChange" />
+          </div>
+        </div>
+        <div class="sp_bar">
+          <label>体积保持</label>
+          <div class="sp_field">
+            <input class="dark_bordered" type="number" min="0" max="1" step="0.05" v-model.number="selectedGroupConfig.softBody.volumeStiffness" @change="onParamChange" />
+          </div>
+        </div>
         <div class="sp_bar">
           <label>预设</label>
           <div class="sp_field">
@@ -449,22 +440,24 @@ const PANEL_TEMPLATE = /* html */ `
           </div>
         </div>
         <div class="sp_bar">
-          <label>启用目标</label>
+          <label>目标</label>
           <div class="sp_field">
             <input type="checkbox" v-model="selectedGroupConfig.softBody.useGoal" @change="onParamChange" />
           </div>
         </div>
-        <div class="sp_bar" v-if="selectedGroupConfig.softBody.useGoal">
-          <label>目标强度</label>
-          <div class="sp_field sp_range_row">
-            <input type="range" min="0" max="1" step="0.01" v-model.number="selectedGroupConfig.softBody.goalStrengthDefault" @input="onParamChange" />
-            <input class="dark_bordered" type="number" min="0" max="1" step="0.01" v-model.number="selectedGroupConfig.softBody.goalStrengthDefault" @change="onParamChange" />
+        <div class="sp_subblock" v-if="selectedGroupConfig.softBody.useGoal">
+          <div class="sp_bar">
+            <label>默认强度</label>
+            <div class="sp_field sp_range_row">
+              <input type="range" min="0" max="1" step="0.01" v-model.number="selectedGroupConfig.softBody.goalStrengthDefault" @input="onParamChange" />
+              <input class="dark_bordered" type="number" min="0" max="1" step="0.01" v-model.number="selectedGroupConfig.softBody.goalStrengthDefault" @change="onParamChange" />
+            </div>
           </div>
-        </div>
-        <div class="sp_bar" v-if="selectedGroupConfig.softBody.useGoal">
-          <label>目标刚度</label>
-          <div class="sp_field">
-            <input class="dark_bordered" type="number" step="0.05" min="0" max="1" v-model.number="selectedGroupConfig.softBody.goalStiffness" @change="onParamChange" />
+          <div class="sp_bar">
+            <label>刚度</label>
+            <div class="sp_field">
+              <input class="dark_bordered" type="number" step="0.05" min="0" max="1" v-model.number="selectedGroupConfig.softBody.goalStiffness" @change="onParamChange" />
+            </div>
           </div>
         </div>
 
@@ -502,6 +495,7 @@ const PANEL_TEMPLATE = /* html */ `
               <label>自碰撞</label>
               <div class="sp_field">
                 <input type="checkbox" v-model="selectedGroupConfig.softBody.useSelfCollision" @change="onParamChange" />
+                <input v-if="selectedGroupConfig.softBody.useSelfCollision" title="每子步检测上限" class="dark_bordered" type="number" min="1" max="2048" step="1" v-model.number="selectedGroupConfig.softBody.selfCollisionBudget" @change="onParamChange" />
               </div>
             </div>
           </template>
@@ -539,7 +533,7 @@ const PANEL_TEMPLATE = /* html */ `
           <label>碰撞形状</label>
           <div class="sp_field">
             <select class="bb_select_native" v-model="selectedGroupConfig.collision.shape" @change="onParamChange">
-              <option value="auto_cubes">网格</option>
+              <option value="auto_cubes">模型方块</option>
               <option value="box">盒体</option>
               <option value="sphere">球体</option>
               <option value="capsule">胶囊</option>
@@ -565,42 +559,38 @@ const PANEL_TEMPLATE = /* html */ `
             <input class="dark_bordered" type="number" step="0.005" min="0.001" v-model.number="selectedGroupConfig.collision.thicknessOuter" @change="onParamChange" />
           </div>
         </div>
-        <div class="sp_bar">
-          <label>内厚度</label>
-          <div class="sp_field">
-            <input class="dark_bordered" type="number" step="0.01" min="0.001" v-model.number="selectedGroupConfig.collision.thicknessInner" @change="onParamChange" />
-          </div>
-        </div>
-
-        <div class="sp_section">
-          <div class="sp_section_head" @click="fold.collisionAdv = !fold.collisionAdv">
-            <i class="material-icons">{{ fold.collisionAdv ? 'expand_more' : 'chevron_right' }}</i>
-            <span>高级选项</span>
-          </div>
-          <template v-if="fold.collisionAdv">
-            <div class="sp_bar">
-              <label>粘性</label>
-              <div class="sp_field">
-                <input class="dark_bordered" type="number" step="0.05" min="0" max="10" v-model.number="selectedGroupConfig.collision.stickiness" @change="onParamChange" />
-              </div>
-            </div>
-            <div class="sp_bar">
-              <label>力场吸收</label>
-              <div class="sp_field">
-                <input class="dark_bordered" type="number" step="0.05" min="0" max="1" v-model.number="selectedGroupConfig.collision.fieldAbsorption" @change="onParamChange" />
-              </div>
-            </div>
-            <div class="sp_bar">
-              <label>单面碰撞</label>
-              <div class="sp_field">
-                <input type="checkbox" v-model="selectedGroupConfig.collision.useSingleSided" @change="onParamChange" />
-              </div>
-            </div>
-          </template>
-        </div>
       </template>
     </template>
+    <div class="sp_section" v-if="selectedCollider">
+      <div class="sp_section_head" @click="fold.colliderTransform = !fold.colliderTransform">
+        <i class="material-icons">{{ fold.colliderTransform ? 'expand_more' : 'chevron_right' }}</i><span>碰撞体变换</span>
+      </div>
+      <template v-if="fold.colliderTransform">
+        <div class="sp_bar" v-for="(label, key) in colliderTransformLabels" :key="key">
+          <label>{{ label }}</label>
+          <div class="sp_field sp_vec3">
+            <div class="sp_vec3_item" v-for="(axis, i) in ['x','y','z']" :key="axis">
+              <span class="sp_vec3_axis" :class="axis">{{ axis.toUpperCase() }}</span>
+              <input type="number" :step="key === 'colliderRotation' ? 5 : 0.5" v-model.number="selectedCollider[key][i]" @change="onParamChange" />
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+    <div class="sp_section" v-if="selectedFieldWeights">
+      <div class="sp_section_head" @click="fold.fields = !fold.fields">
+        <i class="material-icons">{{ fold.fields ? 'expand_more' : 'chevron_right' }}</i><span>力场权重</span>
+      </div>
+      <template v-if="fold.fields">
+        <div class="sp_bar" v-for="(label, key) in fieldWeightLabels" :key="key">
+          <label>{{ label }}</label><div class="sp_field">
+            <input class="dark_bordered" type="number" min="0" max="100" step="0.1" v-model.number="selectedFieldWeights[key]" @change="onParamChange" />
+          </div>
+        </div>
+      </template>
+    </div>
   </template>
+ </div>
 </div>
 `;
 
@@ -617,12 +607,15 @@ export function createPhysicsInspectorPanel(): Panel {
         softBodyPresets: SOFT_BODY_PRESETS,
         collisionPresets: COLLISION_PRESETS,
         collisionShapeLabels: COLLISION_SHAPE_LABELS,
+        fieldWeightLabels: { all: '全部', gravity: '重力', wind: '风力', force: '力', drag: '阻力', turbulence: '湍流', vortex: '漩涡' },
+        colliderTransformLabels:{colliderPosition:'偏移',colliderRotation:'旋转'},
         fold: {
           rigidAdv: false,
           clothPin: true,
           clothAdv: false,
           softAdv: false,
-          collisionAdv: false
+          fields: false,
+          colliderTransform:false
         }
       };
     },
@@ -636,6 +629,16 @@ export function createPhysicsInspectorPanel(): Panel {
         const _rev = this.ui.revision;
         void _rev;
         return physicsStore.getSelectedGroupSummary();
+      },
+      selectedFieldWeights() {
+        const config=physicsStore.getSelectedGroupConfig();
+        return this.ui.activeObjectSection==='cloth'&&config?.cloth.enabled?config.cloth.fieldWeights
+          :this.ui.activeObjectSection==='soft_body'&&config?.softBody.enabled?config.softBody.fieldWeights:null;
+      },
+      selectedCollider() {
+        const config=physicsStore.getSelectedGroupConfig();
+        return this.ui.activeObjectSection==='rigid_body'&&config?.rigidBody.enabled?config.rigidBody
+          :this.ui.activeObjectSection==='collision'&&config?.collision.enabled?config.collision:null;
       },
       pinZoneObjects() {
         return this.ui.document.virtualObjects.filter(v => v.kind === 'pin_zone');
@@ -691,6 +694,8 @@ export function createPhysicsInspectorPanel(): Panel {
     plugin: PLUGIN_ID,
     growable: true,
     resizable: true,
+    min_height: 180,
+    insert_after: 'outliner',
     condition: {
       modes: [PHYSICS_MODE_ID],
       method: () => isSupportedProject()
@@ -700,14 +705,17 @@ export function createPhysicsInspectorPanel(): Panel {
       float_position: [0, 0],
       float_size: [300, 420],
       height: 420,
+      fixed_height: false,
+      folded: false,
       sidebar_index: 1
     },
     mode_positions: {
       [PHYSICS_MODE_ID]: {
         slot: 'right_bar',
         height: 420,
-        sidebar_index: 1,
-        folded: false
+        fixed_height: false,
+        folded: false,
+        sidebar_index: 1
       }
     },
     component

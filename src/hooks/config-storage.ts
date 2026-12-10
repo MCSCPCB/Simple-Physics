@@ -1,4 +1,5 @@
 import type { PhysicsProjectDocument } from '../types/physics';
+import { clone, normalizeDocument } from '../state/document';
 
 export interface ConfigSaveContext {
   /** Blockbench save_project 事件中的 model JSON 对象（如需顺带写入其中字段可直接使用） */
@@ -25,9 +26,9 @@ export interface ConfigLoadContext {
  */
 export interface IConfigStorageHook {
   /** 保存 .bbmodel 时自动触发（用于附带写出你的物理配置文件） */
-  onSaveWithBbmodel(ctx: ConfigSaveContext): void | Promise<void>;
+  onSaveWithBbmodel(ctx: ConfigSaveContext): void;
 
-  /** 加载 .bbmodel 时自动触发（如果返回配置对象，前端空壳会自动还原到界面） */
+  /** 加载 .bbmodel 时自动触发；恢复结果绑定发起读取的项目。 */
   onLoadWithBbmodel(ctx: ConfigLoadContext): Partial<PhysicsProjectDocument> | null | void | Promise<Partial<PhysicsProjectDocument> | null | void>;
 
   /** 用户点击菜单“导出物理配置文件…”时触发 */
@@ -38,28 +39,29 @@ export interface IConfigStorageHook {
 }
 
 export const defaultConfigStorageHook: IConfigStorageHook = {
-  onSaveWithBbmodel(_ctx) {
-    // TODO: 保存 .bbmodel 时附带保存物理配置文件（例如写入同目录伴生文件或自定义字段）
+  onSaveWithBbmodel(ctx) {
+    if (ctx.bbmodel) ctx.bbmodel.simple_physics = clone(ctx.document);
   },
 
-  onLoadWithBbmodel(_ctx) {
-    // TODO: 打开 .bbmodel 时自动读取附带配置文件并返回，留空时将保持默认配置
-    return null;
+  onLoadWithBbmodel(ctx) {
+    return ctx.bbmodel?.simple_physics ? normalizeDocument(ctx.bbmodel.simple_physics) : null;
   },
 
-  async onExportStandaloneConfig(_document, suggestedName) {
-    // TODO: 在此实现独立的物理配置文件导出逻辑
-    return {
-      success: true,
-      message: `已导出：${suggestedName}`
-    };
+  async onExportStandaloneConfig(document, suggestedName) {
+    const content = JSON.stringify(normalizeDocument(document), null, 2);
+    // Blockbench owns the save dialog and the success callback.
+    Blockbench.export({ type: '物理配置', extensions: ['json'], name: suggestedName.replace(/\.json$/, ''), content, savetype: 'text' },
+      () => Blockbench.showQuickMessage(`已导出：${suggestedName}`));
+    return { success: true };
   },
 
   async onImportStandaloneConfig(file) {
-    // TODO: 在此解析独立的物理配置文件并返回解析后的配置对象
+    const content = typeof file.content === 'string' ? file.content : await file.browser_file?.text();
+    if (!content) throw new Error('配置文件为空或无法读取。');
     return {
       success: true,
-      message: `已导入：${file.name}`
+      message: `已导入：${file.name}`,
+      document: normalizeDocument(JSON.parse(content.replace(/^\uFEFF/, '')))
     };
   }
 };

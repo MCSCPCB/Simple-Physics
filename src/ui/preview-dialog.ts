@@ -34,16 +34,16 @@ const PREVIEW_DIALOG_TEMPLATE = /* html */ `
     </div>
 
     <div style="display:flex;align-items:center;gap:4px;">
-      <div class="sp_tool_icon" @click="triggerTest('shake')" title="抖动测试">
+      <div class="sp_tool_icon" @click="triggerTest('shake')" title="抖动">
         <i class="material-icons">vibration</i>
       </div>
-      <div class="sp_tool_icon" @click="triggerTest('wind_gust')" title="阵风测试">
+      <div class="sp_tool_icon" @click="triggerTest('wind_gust')" title="阵风">
         <i class="material-icons">air</i>
       </div>
-      <div class="sp_tool_icon" @click="triggerTest('drop')" title="下落测试">
+      <div class="sp_tool_icon" @click="triggerTest('drop')" title="自由下落">
         <i class="material-icons">south</i>
       </div>
-      <div class="sp_tool_icon" @click="triggerTest('explode')" title="冲击测试">
+      <div class="sp_tool_icon" @click="triggerTest('explode')" title="冲击">
         <i class="material-icons">flare</i>
       </div>
     </div>
@@ -135,17 +135,13 @@ export function openPhysicsPreviewDialog(): void {
         physicsStore.resetPreview();
       },
       onSpeedChange() {
-        getPhysicsPreviewHook().onPlaybackChange(
-          this.ui.preview.playback,
-          this.ui.preview.playbackSpeed
-        );
+        physicsStore.setPreviewSpeed(this.ui.preview.playbackSpeed);
       },
       toggleLayer(key: keyof PreviewDisplayOptions, checked: boolean) {
         physicsStore.updatePreviewDisplay({ [key]: checked });
       },
       triggerTest(kind: PreviewTestImpulseKind) {
         getPhysicsPreviewHook().onTriggerTestImpulse(kind);
-        Blockbench.showQuickMessage('已施加测试外力');
       }
     }
   });
