@@ -1,5 +1,5 @@
 import { isSupportedProject } from '../constants';
-import { syncPlayButtonIcon } from '../ui/native-timeline';
+import { pauseNativeTimeline, syncPlayButtonIcon } from '../ui/native-timeline';
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { clone, normalizeDocument, type BoneBinding } from './document';
 import { SimulationClock } from './clock';
@@ -134,6 +134,8 @@ export class PhysicsStore {
   private selectedProject = '';
   private committed = new Map<string, PhysicsProjectDocument>();
   private undoBefore: PhysicsProjectDocument | null = null;
+  private seekVersion=0;
+  private seeking=false;
 
   public state: PhysicsUIState;
 
@@ -316,6 +318,44 @@ export class PhysicsStore {
     return this.state.groupsList.find(g => g.uuid === this.state.selectedGroupUuid) ?? null;
   }
 
+  public getInheritedOwnerInfo(groupUuid: string): {
+    ownerUuid: string;
+    ownerName: string;
+    component: 'rigid_body' | 'cloth' | 'soft_body' | 'collision';
+    componentLabel: string;
+  } | null {
+    if (!groupUuid) return null;
+    const own = this.state.document.groups[groupUuid];
+    if (own && (own.rigidBody.enabled || own.cloth.enabled || own.softBody.enabled || own.collision.enabled)) {
+      return null;
+    }
+    const groups: Group[] = typeof Group !== 'undefined' && Array.isArray(Group.all) ? Group.all : [];
+    let current = groups.find(g => g.uuid === groupUuid);
+    const visited = new Set<string>([groupUuid]);
+    while (current && current.parent instanceof Group) {
+      const parent = current.parent;
+      if (visited.has(parent.uuid)) break;
+      visited.add(parent.uuid);
+      const cfg = this.state.document.groups[parent.uuid];
+      if (cfg) {
+        if (cfg.cloth.enabled) {
+          return { ownerUuid: parent.uuid, ownerName: parent.name || '未命名分组', component: 'cloth', componentLabel: '布料' };
+        }
+        if (cfg.softBody.enabled) {
+          return { ownerUuid: parent.uuid, ownerName: parent.name || '未命名分组', component: 'soft_body', componentLabel: '软体' };
+        }
+        if (cfg.rigidBody.enabled) {
+          return { ownerUuid: parent.uuid, ownerName: parent.name || '未命名分组', component: 'rigid_body', componentLabel: '刚体' };
+        }
+        if (cfg.collision.enabled) {
+          return { ownerUuid: parent.uuid, ownerName: parent.name || '未命名分组', component: 'collision', componentLabel: '碰撞' };
+        }
+      }
+      current = parent;
+    }
+    return null;
+  }
+
   public toggleGroupComponent(groupUuid: string, component: GroupPhysicsComponentType): boolean {
     const cfg = this.ensureGroupConfig(groupUuid);
     let next = false;
@@ -460,9 +500,11 @@ export class PhysicsStore {
 
     // 顺带从布料钉固区域引用里清理已删除 ID
     Object.values(this.state.document.groups).forEach(groupCfg => {
-      const pinIdx = groupCfg.cloth.pinZoneIds.indexOf(id);
-      if (pinIdx !== -1) groupCfg.cloth.pinZoneIds.splice(pinIdx, 1);
+      for(const component of [groupCfg.cloth,groupCfg.softBody])
+        component.pinZoneIds=component.pinZoneIds.filter(pin=>pin!==id);
+      groupCfg.interactions.fieldIds=groupCfg.interactions.fieldIds.filter(field=>field!==id);
     });
+    this.state.document.tracks=this.state.document.tracks.filter(t=>t.target!==id);
 
     if (this.state.selectedVirtualId === id) {
       this.state.selectedVirtualId = list[Math.max(0, idx - 1)]?.id ?? '';
@@ -493,6 +535,7 @@ export class PhysicsStore {
     const live = new Set(bindings.map(b => b.uuid));
     // Keep deleted groups in the live history for undo; do not export orphans.
     doc.groups = Object.fromEntries(Object.entries(doc.groups).filter(([id]) => live.has(id)));
+    doc.tracks=doc.tracks.filter(t=>t.property==='field_strength'||live.has(t.target));
     doc.bindings = Object.fromEntries(bindings.map(b => [b.uuid, { name: b.name, path: b.path }]));
     return doc;
   }
@@ -537,12 +580,16 @@ export class PhysicsStore {
   // ============================================================================
 
   public setPlayback(next: PreviewPlaybackState): void {
+    const startTime=next==='playing'&&this.state.preview.playback==='stopped'&&typeof Timeline!=='undefined'
+      ?Timeline.time:0;
+    if(next==='stopped'){this.seekVersion++;this.seeking=false;}
     // Validation/compilation can fail. Don't start a clock for a failed preview.
     try { getPhysicsPreviewHook().onPlaybackChange(next, this.state.preview.playbackSpeed); }
     catch (error) { this.previewError(error); return; }
     this.state.preview.playback = next;
     if (next === 'playing') {
-      this.startPreviewClock();
+      if(startTime>0)this.seekPreview(startTime);
+      else if(!this.seeking)this.startPreviewClock();
     } else {
       this.stopPreviewClock();
       if (next === 'stopped') {
@@ -563,6 +610,7 @@ export class PhysicsStore {
   }
 
   public stepPreviewFrame(): void {
+    if(this.seeking)return;
     this.setPlayback('paused');
     try {
       this.clock.tick(dt => this.advancePreview(dt));
@@ -571,6 +619,8 @@ export class PhysicsStore {
   }
 
   public resetPreview(): void {
+    this.seekVersion++;this.seeking=false;
+    if (typeof Timeline !== 'undefined' && Timeline.playing) pauseNativeTimeline();
     this.stopPreviewClock();
     this.state.preview.playback = 'stopped';
     this.state.preview.frame = 0;
@@ -583,12 +633,26 @@ export class PhysicsStore {
   public seekPreview(time: number): boolean {
     if (this.state.preview.playback === 'stopped' || !Number.isFinite(time)) return false;
     try {
-      getPhysicsPreviewHook().onSeek(time);
+      const version=++this.seekVersion;
+      this.stopPreviewClock();this.seeking=true;
+      const finish=()=>{
+        if(version!==this.seekVersion)return;
+        this.seeking=false;this.clock.seek(time);this.updateClockDisplay();
+        if(this.state.preview.playback==='playing')this.startPreviewClock();
+      };
+      const result=getPhysicsPreviewHook().onSeek(time);
+      if(result)result.then(finish,error=>{if(version===this.seekVersion){this.seeking=false;this.previewError(error);}});
+      else finish();
       return true;
     } catch (error) {
+      this.seeking=false;
       this.previewError(error);
       return false;
     }
+  }
+  public cancelPendingSeek(time?:number):void {
+    this.seekVersion++;this.seeking=false;
+    if(time!==undefined){this.clock.seek(time);this.updateClockDisplay();}
   }
 
   public updatePreviewDisplay(patch: Partial<PreviewDisplayOptions>): void {
@@ -621,6 +685,7 @@ export class PhysicsStore {
   }
 
   private previewError(error: unknown): void {
+    this.seekVersion++;this.seeking=false;
     this.stopPreviewClock();
     this.state.preview.playback = 'paused';
     syncPlayButtonIcon(this.state.preview.playback);

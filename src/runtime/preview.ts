@@ -9,6 +9,8 @@ import { DeformableMesh } from './deformable-preview';
 import { capturePose, applyTransforms } from './ragdoll/preview/transforms.js';
 import { PhysicsViewport } from './viewport';
 import { setPreviewTime, pauseNativeTimeline, withNativeTimeline } from '../ui/native-timeline';
+import { PreviewHistory } from './history';
+import { bakeSamples, type BoneSample, type BakeSample, type BakeOptions, type BakedAnimation } from './bake';
 
 /** Uses Blockbench's native preview and the exported scalar program. */
 export class PhysicsPreview implements IPhysicsPreviewHook {
@@ -17,6 +19,10 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   private display: PreviewDisplayOptions | null = null;
   private editor = new PhysicsViewport();
   private debug: THREE.LineSegments | null = null;
+  private history=new PreviewHistory();
+  private seekVersion=0;
+  private baking=false;
+  private impulses:Array<{frame:number;kind:PreviewTestImpulseKind}>=[];
   private state: {
     project: ModelProject; groups: Group[]; root: THREE.Object3D; scene: PhysicsScene;
     simulation: ReturnType<typeof simulateRigidScene> | ReturnType<typeof simulateDeformableScene>;
@@ -51,11 +57,13 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     if (target === 'modal_window') this.modal?.resize(Math.max(1, width), Math.max(1, height));
   }
   onPlaybackChange(state: string): void {
+    if(state==='playing'&&this.baking)throw new Error('正在烘焙，请等待完成后播放。');
     if (state === 'stopped') this.onReset();
     else if (state === 'playing') this.ensureSimulation();
     else if (state === 'paused') this.draw();
   }
   onAdvance(dt: number): void {
+    if(this.baking)throw new Error('正在烘焙，请等待完成后单步。');
     this.ensureSimulation();
     if (!this.state) return;
     if (this.state.project !== Project) { this.onReset(); return; }
@@ -63,32 +71,48 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.sampleAnimation();
     this.state.simulation.setPoses(capturePose(this.state.groups,this.state.root,THREE));
     this.state.simulation.step(dt);
+    const frame=Math.round(this.state.animationTime*60);
+    this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
+    if(frame%30===0)this.history.put(frame,this.state.simulation.snapshot());
     this.draw();
   }
-  onSeek(time: number): void {
-    // The native Animator has just drawn the authored pose. Reapply physics
-    // in the same event turn; never dispose the solver or its generated mesh.
+  async onSeek(time: number): Promise<void> {
+    if(this.baking)throw new Error('正在烘焙，请等待完成。');
+    if(time<0||time>600)throw new Error('物理预览回放范围为 0–600 秒。');
     this.ensureSimulation();
     if (!this.state || this.state.project !== Project) return;
-    this.state.animationTime = time;
+    const state=this.state,version=++this.seekVersion,target=Math.round(time*60);
+    const checkpoint=this.history.at(target)!;
+    state.simulation.restore(checkpoint.snapshot);
+    state.animationTime=checkpoint.frame/60;
     this.sampleAnimation();
-    this.state.simulation.setPoses(capturePose(this.state.groups, this.state.root, THREE));
-    // Capture the authored pose without advancing physics, including the
-    // ordinary animated bones used as parents of rigid-scene force fields.
-    this.state.simulation.step(0);
     this.draw();
+    let slice=performance.now();
+    for(let frame=checkpoint.frame+1;frame<=target;frame++){
+      if(this.state!==state||version!==this.seekVersion)return;
+      state.animationTime=frame/60;this.sampleAnimation();
+      state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
+      state.simulation.step(1/60);
+      this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
+      if(frame%30===0)this.history.put(frame,state.simulation.snapshot());
+      if(performance.now()-slice>12&&frame<target){
+        this.draw();await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));slice=performance.now();
+      }
+    }
+    this.sampleAnimation();this.draw();
   }
   private ensureSimulation(): void {
     if (this.state) return;
     if (!Project || !physicsStore.state.supportedFormat) throw new Error('请先打开 Bedrock 版实体项目。');
     const scene = currentScene(), groups = Group.all.slice(), root = Project.model_3d;
     if (!root) throw new Error('3D 预览视口尚未就绪。');
-    if(isDeformable(scene)&&Texture.all.length>1)throw new Error('布料与软体预览仅支持单张纹理，请先合并纹理。');
     const saved = [root,...groups.map(group=>group.mesh)].map(mesh => ({ mesh, position: mesh.position.clone(),
       quaternion: mesh.quaternion.clone(), scale: mesh.scale.clone(), visible: mesh.visible }));
     const cubes = Cube.all.map(c => ({ mesh: c.mesh, visible: c.mesh.visible }));
+    const originalTime=Timeline.time;
     try {
       pauseNativeTimeline();
+      setPreviewTime(0);
       withNativeTimeline(()=>{
         if (physicsStore.state.preview.syncWithAnimation && Animator.selected) Animator.preview();
         else Animator.showDefaultPose();
@@ -97,8 +121,9 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       const poses = capturePose(groups, root, THREE);
       const simulation = isDeformable(scene)?simulateDeformableScene(scene,poses):simulateRigidScene(scene, poses);
       this.state = { project: Project, groups, root, scene, simulation, saved, generated:null,
-        animationTime:Timeline.time,originalTime:Timeline.time,
+        animationTime:0,originalTime,
         cubes };
+      this.history.clear();this.history.put(0,simulation.snapshot());
       if(isDeformable(scene))this.state.generated=new DeformableMesh(scene,root);
       this.buildOverlay();
       this.draw();
@@ -149,10 +174,11 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     if (this.debug) {
       const positions = this.debug.geometry.getAttribute('position') as THREE.BufferAttribute;
       const v = this.state.simulation.scope.v;
-      if(isDeformable(this.state.scene))this.state.scene.points.forEach((_point,i)=>{
+      if(isDeformable(this.state.scene))this.state.scene.points.forEach((point,i)=>{
         const x=-v[`dr${i}x`],y=v[`dr${i}y`],z=v[`dr${i}z`];
+        const speed=point.passive?[0,0,0]:['x','y','z'].map(a=>v[`dv${i}${a}`]);
         positions.setXYZ(i*2,x,y,z);
-        positions.setXYZ(i*2+1,x-v[`dv${i}x`]*.05,y+v[`dv${i}y`]*.05,z-v[`dv${i}z`]*.05);
+        positions.setXYZ(i*2+1,x-speed[0]*.05,y+speed[1]*.05,z-speed[2]*.05);
       });
       else this.state.scene.rig.bodies.forEach((_body: any, i: number) => {
         const x = -v[`b${i}x`] * 16, y = v[`b${i}y`] * 16, z = -v[`b${i}z`] * 16;
@@ -164,6 +190,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.applyDisplay();
   }
   onReset(): void {
+    this.seekVersion++;this.history.clear();this.impulses=[];
     const state = this.state;
     this.state = null;
     this.clearOverlay();
@@ -201,19 +228,32 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   }
   onTriggerTestImpulse(kind: PreviewTestImpulseKind): void {
     try {
+      if(this.baking)throw new Error('正在烘焙，请等待完成后施加测试扰动。');
       if (kind === 'drop') { physicsStore.resetPreview(); this.ensureSimulation(); physicsStore.setPlayback('playing'); return; }
       this.ensureSimulation();
       if (!this.state) return;
+      this.seekVersion++;physicsStore.cancelPendingSeek(this.state.animationTime);
+      const frame=Math.round(this.state.animationTime*60);
+      this.impulses=this.impulses.filter(e=>e.frame<=frame);
+      this.impulses.push({frame,kind});this.applyImpulse(kind);
+      this.history.truncate(frame);this.history.put(frame,this.state.simulation.snapshot());
+      physicsStore.setPlayback('playing');
+    } catch (error) {
+      Blockbench.showMessageBox({ title: '物理预览', message: String(error), icon: 'error' });
+    }
+  }
+  private applyImpulse(kind:PreviewTestImpulseKind):void {
+      if(!this.state)return;
       const { simulation, scene } = this.state;
       const v = simulation.scope.v;
       if(isDeformable(scene)){
         v.dsleep=0;v.dquiet=0;
         scene.points.forEach((point,i)=>{
-          if(point.pin>=1)return;
+          if(point.passive||point.pin>=1)return;
           v[`dv${i}x`]+=(kind==='wind_gust'?6:(i%2?-1:1)*(kind==='shake'?8:16));
           v[`dv${i}y`]+=kind==='wind_gust'?0:kind==='shake'?3:16;
         });
-        if(!scene.rigid){physicsStore.setPlayback('playing');return;}
+        if(!scene.rigid)return;
       }
       const rigid=isDeformable(scene)?scene.rigid!:scene;
       v.sleep = 0;
@@ -228,14 +268,71 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
           v[`b${i}vy`] += 2 / mass;
         }
       }
-      physicsStore.setPlayback('playing');
-    } catch (error) {
-      Blockbench.showMessageBox({ title: '物理预览', message: String(error), icon: 'error' });
-    }
   }
   onDocumentUpdated(): void { this.onReset(); }
   onSelectionChange(): void { this.editor.refresh(); }
-  onViewportClick(event: MouseEvent): void { this.editor.click(event); }
+  private localPose(groups:Array<{name:string;mesh:THREE.Object3D}>):BoneSample[] {
+    return groups.map(g=>{
+      const mesh=g.mesh as THREE.Object3D&{fix_position:THREE.Vector3;fix_rotation:THREE.Euler};
+      return {bone:g.name,position:[-(mesh.position.x-mesh.fix_position.x),mesh.position.y-mesh.fix_position.y,mesh.position.z-mesh.fix_position.z],
+        rotation:[-(mesh.rotation.x-mesh.fix_rotation.x)*180/Math.PI,-(mesh.rotation.y-mesh.fix_rotation.y)*180/Math.PI,(mesh.rotation.z-mesh.fix_rotation.z)*180/Math.PI],
+        scale:mesh.scale.toArray()};
+    });
+  }
+  captureCurrentPose():BakedAnimation {
+    this.ensureSimulation();if(!this.state)throw new Error('没有可用的模拟状态。');
+    if(this.baking)throw new Error('正在烘焙，请等待完成。');
+    this.seekVersion++;physicsStore.cancelPendingSeek(this.state.animationTime);
+    physicsStore.setPlayback('paused');this.draw();
+    const bones=this.localPose([...this.state.groups,...(this.state.generated?.groups??[])]);
+    return bakeSamples(this.state.scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false});
+  }
+  referencePoints(groupUuid:string){
+    this.ensureSimulation();if(!this.state||!isDeformable(this.state.scene))throw new Error('请选择正在预览的柔体。');
+    if(this.baking)throw new Error('正在烘焙，请等待完成。');
+    this.seekVersion++;physicsStore.cancelPendingSeek(this.state.animationTime);
+    physicsStore.setPlayback('paused');
+    const {scene,simulation}=this.state;
+    return scene.points.flatMap((p,i)=>scene.owners[p.owner].config.groupUuid===groupUuid?
+      [{key:p.key,position:['x','y','z'].map(a=>simulation.scope.v[`dr${i}${a}`]) as [number,number,number]}]:[]);
+  }
+  async bake(options:BakeOptions):Promise<BakedAnimation> {
+    if(this.baking)throw new Error('正在烘焙。');
+    if(![10,20,30,60].includes(options.fps)||options.duration<=0||options.duration>60)throw new Error('请选择 10/20/30/60 FPS 和 0–60 秒的片段。');
+    this.ensureSimulation();physicsStore.setPlayback('paused');
+    const state=this.state!;this.baking=true;this.seekVersion++;
+    physicsStore.cancelPendingSeek(state.animationTime);
+    const previousTime=state.animationTime,project=state.project;
+    const frames=Math.round(options.duration*60),stride=60/options.fps,samples:BakeSample[]=[];
+    const boneCount=state.groups.length+(isDeformable(state.scene)?state.scene.tiles.length*3:0);
+    try{
+      if((Math.ceil(frames/stride)+1)*boneCount*3>200000)throw new Error('烘焙超过 20 万个通道样本，请降低帧率、缩短片段或减少细分。');
+      state.animationTime=0;this.sampleAnimation();
+      const poses=capturePose(state.groups,state.root,THREE);
+      const simulation=isDeformable(state.scene)?simulateDeformableScene(state.scene,poses):simulateRigidScene(state.scene,poses);
+      let slice=performance.now();
+      for(let frame=0;frame<=frames;frame++){
+        if(this.state!==state||Project!==project)throw new Error('项目或物理设置已改变，烘焙已取消。');
+        state.animationTime=frame/60;this.sampleAnimation();
+        simulation.setPoses(capturePose(state.groups,state.root,THREE));
+        if(frame)simulation.step(1/60);
+        if(frame%stride===0||frame===frames){
+          const bones=new Map(this.localPose(state.groups).map(b=>[b.bone,b]));
+          for(const b of simulation.transforms())bones.set(b.bone,b);
+          samples.push({time:frame/60,bones:[...bones.values()]});
+        }
+        if(performance.now()-slice>12&&frame<frames){
+          Blockbench.setProgress(frame/frames);
+          await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));slice=performance.now();
+        }
+      }
+      return bakeSamples(state.scene.geometry,samples,options);
+    }finally{
+      this.baking=false;Blockbench.setProgress(0);
+      if(this.state===state&&Project===project){state.animationTime=previousTime;this.sampleAnimation();this.draw();}
+    }
+  }
+  onViewportClick(event: MouseEvent, pickedElement?: OutlinerElement): void { this.editor.click(event, pickedElement); }
   onViewportPointerDown(event: PointerEvent): boolean { return this.editor.pointerDown(event); }
   private clearOverlay(): void {
     if (this.debug) {

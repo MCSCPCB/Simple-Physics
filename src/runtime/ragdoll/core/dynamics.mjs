@@ -14,7 +14,8 @@ const dt = 1 / settings.frequency;
 const gravityValue = (factor = 1) => factor === 1 ? 'v.gravity_pixels' : 'v.gravity_step';
 const ITERATIONS = settings.iterations;
 const hasHinges=JOINTS.some(j=>j.hinge!==0);
-const jointRows=hasHinges?7:5;
+const hasAngularSprings=JOINTS.some(j=>j.angularSprings?.some(s=>s.enabled));
+const jointRows=hasAngularSprings?10:hasHinges?7:5;
 const slots = Array.from({ length: CONTACT_LIMIT }, (_, i) => i);
 const parts = [...BODIES, null];
 const contactKeys = ["g", "lo", "hi", ...["n", "ra", "rb"].flatMap(p => axes.map(k => p + k))];
@@ -299,7 +300,12 @@ function sortContacts() {
 }
 
 function equation(lambda, angular = false, hinge = false, contact = false, split = false) {
-  return [matrix("t.response_a", "t.da", "t.ga"), matrix("t.response_b", "t.db", "t.gb"),
+  return [
+    ...(contact&&BODIES.some(b=>b.maxContactCorrection>0)?[
+      A('t.correction_limit',`math.min(${choose('t.cia',[...BODIES.map(b=>b.maxContactCorrection||1e9),1e9])},${choose('t.cib',[...BODIES.map(b=>b.maxContactCorrection||1e9),1e9])})*v.body_units`),
+      A('t.g','math.max(t.g,-t.correction_limit)')
+    ]:[]),
+    matrix("t.response_a", "t.da", "t.ga"), matrix("t.response_b", "t.db", "t.gb"),
     A("t.denominator", `${hinge?'':'t.daim+t.dbim+'}(${dot("t.ga", "t.response_a")})+(${dot("t.gb", "t.response_b")})+t.eps`),
     A("t.gw", `${angular ? "0" : `(${dot("t.n", "t.dbv")})-(${dot("t.n", "t.dav")})`}+(${dot("t.ga", "t.daw")})+(${dot("t.gb", "t.dbw")})`),
     A("t.gdelta", `${angular ? "0" : `(${dot("t.n", "t.dbdv")})-(${dot("t.n", "t.dadv")})`}+(${dot("t.ga", "t.dadw")})+(${dot("t.gb", "t.dbdw")})`),
@@ -386,6 +392,35 @@ function hingeSolve(ids,pick){
     ]),
   ];
 }
+function angularSpringSolve(ids,pick){
+  if(!hasAngularSprings)return [];
+  const value=fn=>choose('t.joint_id',ids.map(i=>choose('t.spring_row',[0,1,2].map(k=>fn(JOINTS[i],k)))));
+  return [
+    ...['a','b'].flatMap(side=>[
+      ...axes.map((k,n)=>pick('t.h_local'+k,ids.map(i=>JOINTS[i]['axis'+side.toUpperCase()][n]))),
+      ...quat.map(k=>A('t.h_bodyq'+k,choose('t.j'+side,BODIES.map((_,i)=>'v.b'+i+'q'+k)))),
+      rotate('t.h_axis_'+side,'t.h_bodyq','t.h_local'),
+      ...axes.map((k,n)=>pick('t.h_local'+k,ids.map(i=>JOINTS[i]['twistAxis'+side.toUpperCase()][n]))),
+      rotate('t.h_ref_'+side,'t.h_bodyq','t.h_local')
+    ]),
+    hingeFrame(),cross('t.h_tangent','t.h_axis_a','t.h_ref_a'),
+    A('t.spring_row',0),Loop(3,[
+      If(value((j,k)=>Number(j.angularSprings?.[k].enabled??false)),[
+        axes.map(k=>A('t.gb'+k,choose('t.spring_row',['t.h_ref_a'+k,'t.h_axis_a'+k,'t.h_tangent'+k]))),
+        scale('t.ga','t.gb',-1),
+        A('t.g',`t.spring_row==1?t.h_angle*0.017453292519943295:(${dot('t.h_error','t.gb')})`),
+        A('t.k',value((j,k)=>j.angularSprings?.[k].stiffness??0)),
+        A('t.damping',value((j,k)=>j.angularSprings?.[k].damping??0)),
+        A('t.spring_den',`math.max(0.000001,t.damping+${dt}*t.k)`),
+        A('t.eps',`1/(${dt}*t.spring_den)`),A('t.stiff','t.k/t.spring_den'),A('t.relax',1),
+        A('t.lower',-1e6),A('t.upper',1e6),
+        A('t.lambda',choose('t.spring_row',[7,8,9].map(i=>'v.scratch_joint.l'+i))),
+        equation('t.lambda',true,true),
+        dispatch('t.spring_row',[7,8,9],i=>A('v.scratch_joint.l'+i,'t.lambda'))
+      ]),A('t.spring_row','t.spring_row+1')
+    ])
+  ];
+}
 function jointGeometry(nodes,fields,prefix,selector='t.joint_id',count=JOINTS.length){
   if(ITERATIONS===1)return nodes;
   const slots=Array.from({length:count},(_,i)=>i);
@@ -465,7 +500,7 @@ function jointSolve() {
       ],[...['ga','gb'].flatMap(side=>axes.map(k=>'t.'+side+k)),'t.g'],'angle','t.constraint',JOINTS.length*2),
       A('t.lambda','t.twist?v.scratch_joint.l4:v.scratch_joint.l3'),equation('t.lambda',true),If('t.twist',A('v.scratch_joint.l4','t.lambda'),A('v.scratch_joint.l3','t.lambda')),
       A('t.twist','t.twist+1'),
-    ])]),saveDelta('t.da','t.ja'),saveDelta('t.db','t.jb'),dispatch('t.joint_id',ids,i=>A('v.j'+i,'v.scratch_joint'))]),A('t.joint_id','t.joint_id+1'),
+    ])]),angularSpringSolve(ids,pick),saveDelta('t.da','t.ja'),saveDelta('t.db','t.jb'),dispatch('t.joint_id',ids,i=>A('v.j'+i,'v.scratch_joint'))]),A('t.joint_id','t.joint_id+1'),
   ])];
 }
 function solverChunks() {
@@ -500,7 +535,13 @@ function integrateBodies() {
     A('v.scratch_b',choose('t.body_index',BODIES.map((_,i)=>'v.b'+i))),A('v.scratch_d',choose('t.body_index',BODIES.map((_,i)=>'v.d'+i))),
     If(choose('t.body_index',BODIES.map((body,i)=>body.kinematic?0:settings.sleep.individual?`!(${sleeping(rig,i)})`:1)),[
     A('t.linear_decay',choose('t.body_index',BODIES.map((body,i)=>`v.ragdoll_property_count?${decay(materialValue(rig,i,'linearDamping'))}:${decay(body.linearDamping)}`))),A('t.angular_decay',choose('t.body_index',BODIES.map((body,i)=>`v.ragdoll_property_count?${decay(materialValue(rig,i,'angularDamping'))}:${decay(body.angularDamping)}`))),
-    axes.map(k=>A(b+'v'+k,'(('+d+'v'+k+'+'+d+'dv'+k+')*t.linear_decay'+(k==='y'?`+(v.ragdoll_simulation_gravity_vector?v.gravity_step_y:-${gravityValue(dt)})`:`+v.gravity_step_${k}`)+')/16')),
+    ...(BODIES.some(body=>body.dampingMultiplier&&body.dampingMultiplier!=='1')?[
+      A('t.damping_multiplier',choose('t.body_index',BODIES.map(body=>body.dampingMultiplier??1))),
+      A('t.linear_decay','math.pow(t.linear_decay,t.damping_multiplier)'),A('t.angular_decay','math.pow(t.angular_decay,t.damping_multiplier)')
+    ]:[]),
+    axes.map(k=>A(b+'v'+k,'(('+d+'v'+k+'+'+d+'dv'+k+')*t.linear_decay'+
+      (k==='y'?`+(v.ragdoll_simulation_gravity_vector?v.gravity_step_y:-${gravityValue(dt)})`:`+v.gravity_step_${k}`)+
+      (BODIES.some(body=>body.gravityWeight!==undefined&&body.gravityWeight!==1)?`*(${choose('t.body_index',BODIES.map(body=>body.gravityWeight??1))})`:'')+')/16')),
     axes.map(k=>A(b+'w'+k,'('+d+'w'+k+'+'+d+'dw'+k+')*t.angular_decay')),
     axes.map(k=>A(b+k,b+k+'+('+b+'v'+k+(settings.splitImpulse?'+'+d+'pv'+k+'/16':'')+')*'+dt)),
     vector('t.angular',axes.map(k=>b+'w'+k+(settings.splitImpulse?'+'+d+'pw'+k:''))),A('t.angularw',0),multiply('t.change','t.angular',b+'q'),

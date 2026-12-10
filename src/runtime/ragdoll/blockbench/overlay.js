@@ -22,6 +22,7 @@ export class Overlay {
       const group=groups.get(body.bone);if(!group)continue;
       const bodySelected=selected.type==='body'&&selected.body===id;
       body.shapes.forEach((box,index)=>{
+        const shapeGroup=box.bone?groups.get(box.bone):group;if(!shapeGroup)return;
         const chosen=bodySelected||selected.type==='shape'&&selected.body===id&&selected.index===index;
         const geometry=box.type==='sphere'||box.type==='capsule'
           ?new THREE.SphereGeometry(box.size[0]/2,16,12):new THREE.BoxGeometry(...box.size);
@@ -31,8 +32,8 @@ export class Overlay {
         }
         const edges=new THREE.EdgesGeometry(geometry);geometry.dispose();
         const node=new THREE.LineSegments(edges,new THREE.LineBasicMaterial({color:chosen?COLOR.chosen:COLOR.shape,opacity:chosen?.95:.55}));
-        node.position.fromArray(this.local(group,shapePosition(box)));node.quaternion.copy(threeQuaternion(modelRotation(box.rotation??[0,0,0])));
-        this.add(group,node,chosen?12:10);this.picks.push({type:'shape',node,half:box.size.map(n=>n/2),body:id,index});
+        node.position.fromArray(this.local(shapeGroup,shapePosition(box)));node.quaternion.copy(threeQuaternion(modelRotation(box.rotation??[0,0,0])));
+        this.add(shapeGroup,node,chosen?12:10);this.picks.push({type:'shape',node,half:box.size.map(n=>n/2),body:id,index});
       });
       if(bodySelected)this.add(group,this.marker(this.local(group,body.center),COLOR.center,.3),13);
     }

@@ -9,6 +9,8 @@ import {
 import { physicsStore } from '../state/store';
 import type { GroupPhysicsComponentType } from '../types/physics';
 import { defineVueComponent } from './vue-component';
+import { runAuthoringTool } from './authoring-tools';
+import { openBakeDialog, applyReferenceShape } from './bake-actions';
 
 const COMPONENT_TABS: Array<{
   key: GroupPhysicsComponentType;
@@ -36,6 +38,11 @@ const PANEL_TEMPLATE = /* html */ `
   </div>
 
   <template v-else>
+    <div class="sp_inherited_bar" v-if="inheritedOwner">
+      <span>已随「<strong>{{ inheritedOwner.ownerName }}</strong>」启用{{ inheritedOwner.componentLabel }}</span>
+      <button @click="selectOwnerGroup(inheritedOwner.ownerUuid)">选中父组</button>
+    </div>
+
     <!-- 4 项物理类型切换条（小蓝点表示该属性已开启，同一分组支持同时开启多项） -->
     <div class="sp_component_strip">
       <div
@@ -403,6 +410,17 @@ const PANEL_TEMPLATE = /* html */ `
       </div>
 
       <template v-if="selectedGroupConfig.softBody.enabled">
+        <details class="sp_section" open>
+          <summary>局部绑定与区域权重</summary>
+          <div class="sp_hint">父子分组关系提供动画参考。用固定点或区域指定软体挂住的位置。</div>
+          <div class="sp_hint">组内零厚度薄片自动跟随实体变形；需要独立摆动时，将薄片单独设为布料，并把固定点的附着方式设为“跟随软体变形”。</div>
+          <div class="sp_bar" v-for="zone in pinZoneObjects" :key="zone.id">
+            <label>{{ zone.name }}</label>
+            <input type="checkbox" :checked="selectedGroupConfig.softBody.pinZoneIds.includes(zone.id)" @change="toggleSoftPinZone(zone.id)" />
+          </div>
+          <button @click="runTool('top_pins')">上沿附着到父骨骼</button>
+          <button @click="runTool('weights')">选择点并设置权重</button>
+        </details>
         <div class="sp_bar">
           <label>细分段数</label>
           <div class="sp_field">
@@ -482,13 +500,13 @@ const PANEL_TEMPLATE = /* html */ `
             <div class="sp_bar">
               <label>阻尼</label>
               <div class="sp_field">
-                <input class="dark_bordered" type="number" step="0.05" min="0" max="50" v-model.number="selectedGroupConfig.softBody.damp" @change="onParamChange" />
+                <input class="dark_bordered" type="number" step="0.05" min="0" max="1" v-model.number="selectedGroupConfig.softBody.damp" @change="onParamChange" />
               </div>
             </div>
             <div class="sp_bar">
               <label>弯曲</label>
               <div class="sp_field">
-                <input class="dark_bordered" type="number" step="0.05" min="0" max="10" v-model.number="selectedGroupConfig.softBody.bending" @change="onParamChange" />
+                <input class="dark_bordered" type="number" step="0.05" min="0" max="1" v-model.number="selectedGroupConfig.softBody.bending" @change="onParamChange" />
               </div>
             </div>
             <div class="sp_bar">
@@ -517,6 +535,7 @@ const PANEL_TEMPLATE = /* html */ `
       </div>
 
       <template v-if="selectedGroupConfig.collision.enabled">
+        <div class="sp_hint">覆盖未单独启用物理组件的子骨骼；各部分跟随自己的动画。子骨骼启用碰撞可单独设置。</div>
         <div class="sp_bar">
           <label>预设</label>
           <div class="sp_field">
@@ -609,6 +628,7 @@ export function createPhysicsInspectorPanel(): Panel {
         collisionShapeLabels: COLLISION_SHAPE_LABELS,
         fieldWeightLabels: { all: '全部', gravity: '重力', wind: '风力', force: '力', drag: '阻力', turbulence: '湍流', vortex: '漩涡' },
         colliderTransformLabels:{colliderPosition:'偏移',colliderRotation:'旋转'},
+        authoringTool:'materials',
         fold: {
           rigidAdv: false,
           clothPin: true,
@@ -630,10 +650,26 @@ export function createPhysicsInspectorPanel(): Panel {
         void _rev;
         return physicsStore.getSelectedGroupSummary();
       },
+      inheritedOwner() {
+        const _rev = this.ui.revision;
+        void _rev;
+        return physicsStore.getInheritedOwnerInfo(this.ui.selectedGroupUuid);
+      },
       selectedFieldWeights() {
         const config=physicsStore.getSelectedGroupConfig();
         return this.ui.activeObjectSection==='cloth'&&config?.cloth.enabled?config.cloth.fieldWeights
-          :this.ui.activeObjectSection==='soft_body'&&config?.softBody.enabled?config.softBody.fieldWeights:null;
+          :this.ui.activeObjectSection==='soft_body'&&config?.softBody.enabled?config.softBody.fieldWeights
+          :this.ui.activeObjectSection==='rigid_body'&&config?.rigidBody.enabled?config.rigidBody.fieldWeights:null;
+      },
+      authoringTools(){
+        const cfg=physicsStore.getSelectedGroupConfig();
+        return {
+          materials:'完整材质与接触参数',interactions:'碰撞与力场筛选',batch:'批量应用材质',presets:'用户材质预设',
+          ...(cfg?.rigidBody.enabled||cfg?.cloth.enabled||cfg?.softBody.enabled?{parameters:'物理参数动画',density:'按密度估算质量'}:{}),
+          ...(cfg?.cloth.enabled||cfg?.softBody.enabled?{top_pins:'上沿附着到父骨骼',weights:'网格点权重',seams:'连接网格点',reference:'将当前柔体形状设为参考',clear_reference:'恢复原参考形状'}:{}),
+          ...(cfg?.rigidBody.enabled?{compound:'混合复合碰撞体'}:{}),chain:'按父子关系生成关节链',clear_cache:'清除预览缓存',
+          bake:'烘焙为骨骼关键帧',pose:'应用／导出当前姿态'
+        };
       },
       selectedCollider() {
         const config=physicsStore.getSelectedGroupConfig();
@@ -645,6 +681,23 @@ export function createPhysicsInspectorPanel(): Panel {
       }
     },
     methods: {
+      runTool(tool?:string) {
+        const key=typeof tool==='string'?tool:this.authoringTool;
+        try{
+          if(key==='bake'||key==='pose')openBakeDialog(key==='pose');
+          else if(key==='reference')applyReferenceShape();
+          else runAuthoringTool(key);
+        }catch(e){Blockbench.showMessageBox({title:'物理编辑',message:String(e),icon:'error'});}
+      },
+      selectOwnerGroup(uuid: string) {
+        physicsStore.selectGroupByUuid(uuid);
+      },
+      toggleSoftPinZone(id:string){
+        const cfg=physicsStore.getSelectedGroupConfig();if(!cfg)return;
+        const list=cfg.softBody.pinZoneIds,i=list.indexOf(id);
+        if(i<0)list.push(id);else list.splice(i,1);
+        physicsStore.notifyDocumentChanged();
+      },
       isEnabled(key: GroupPhysicsComponentType): boolean {
         const cfg = physicsStore.getSelectedGroupConfig();
         if (!cfg) return false;

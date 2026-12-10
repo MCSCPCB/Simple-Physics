@@ -57,6 +57,9 @@ export interface RigidBodyConfig {
   deactivateAngularVelocity: number;
   /** 碰撞集合掩码（1~8） */
   collisionCollections: number[];
+  fieldWeights: FieldWeights;
+  /** Optional primitive overrides for the cubes of a compound body. */
+  compoundShapes: Array<{ bone: string; cube: number; shape: 'box' | 'sphere' | 'capsule' }>;
 }
 
 /** 布料初始平面轴向 */
@@ -136,6 +139,7 @@ export interface ClothConfig {
 export interface SoftBodyConfig {
   enabled: boolean;
   preset: string;
+  pinZoneIds: string[];
   /** 导出时每条方块边的细分数；源模型保持不变。 */
   subdivisions: number;
   /** 四面体体积保持刚度，0 表示关闭。 */
@@ -221,6 +225,18 @@ export interface GroupPhysicsData {
   cloth: ClothConfig;
   softBody: SoftBodyConfig;
   collision: CollisionConfig;
+  interactions: {
+    collisionCollections: number[];
+    excludeGroups: string[];
+    filterFields: boolean;
+    fieldIds: string[];
+    /** Maximum contact correction per solver pass, in model units; 0 = unlimited. */
+    maxCorrection: number;
+    excludeLinked: boolean;
+  };
+  /** Explicit connections between generated points of this group. */
+  seams: Array<{ a: string; b: string; stiffness: number; damping: number; length: number }>;
+  referencePoints: Array<{ key: string; position: Vec3 }>;
 }
 
 // ============================================================================
@@ -270,6 +286,10 @@ export interface ForceFieldObject extends VirtualObjectBase {
   turbulenceSize: number;
   /** 漩涡专用：向内流入 */
   vortexInflow: number;
+  quadraticDrag: number;
+  coneAngle: number;
+  useAxialDistance: boolean;
+  axialDistance: number;
 }
 
 /** 刚体约束类型（对照 Blender 刚体约束） */
@@ -342,6 +362,13 @@ export interface PinZoneObject extends VirtualObjectBase {
   falloff: number;
   /** 钉固跟随的目标骨骼组 UUID */
   followGroupUuid: string;
+  /** Bone TRS or a one-way attachment to the target's deformed tetrahedra. */
+  followMode: 'bone' | 'soft_body';
+  channel: 'pin' | 'goal' | 'mass' | 'stiffness' | 'damping';
+  /** Material multiplier (pin uses weight). */
+  value: number;
+  /** Empty selects by region; otherwise stable cube/lattice keys select points. */
+  pointKeys: string[];
 }
 
 export type VirtualPhysicsObject =
@@ -479,6 +506,15 @@ export interface PhysicsProjectDocument {
   groups: Record<string, GroupPhysicsData>;
   /** 独立虚拟对象列表 */
   virtualObjects: VirtualPhysicsObject[];
+  tracks: ParameterTrack[];
   /** Portable binding metadata for importing a config into a reloaded geometry. */
   bindings?: Record<string, { name: string; path: string }>;
+}
+
+export interface ParameterTrack {
+  target: string;
+  property: 'field_strength' | 'pin' | 'goal' | 'damping' | 'active' | 'animated';
+  enabled: boolean;
+  loop: boolean;
+  keyframes: Array<{ time: number; value: number }>;
 }

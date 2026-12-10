@@ -32,11 +32,24 @@ export function pauseNativeTimeline(): void {
   }
 }
 
-export function syncPlayButtonIcon(playback = physicsStore.state.preview.playback): void {
+export function hasActivePhysicsSimulation(): boolean {
+  const groups = Object.values(physicsStore.state.document.groups);
+  return groups.some(g => g.rigidBody.enabled || g.cloth.enabled || g.softBody.enabled);
+}
+
+export function syncPlayButtonIcon(playback?: PreviewPlaybackState): void {
   const playAction = typeof BarItems !== 'undefined' ? (BarItems.play_animation as Action | undefined) : undefined;
   if (!playAction || typeof playAction.setIcon !== 'function') return;
   if (typeof Modes !== 'undefined' && Modes.id === PHYSICS_MODE_ID && isSupportedProject()) {
-    playAction.setIcon(playback === 'playing' ? 'pause' : 'play_arrow');
+    if (playback !== undefined) {
+      playAction.setIcon(playback === 'playing' ? 'pause' : 'play_arrow');
+      return;
+    }
+    if (!hasActivePhysicsSimulation() && typeof Timeline !== 'undefined') {
+      playAction.setIcon(Timeline.playing ? 'pause' : 'play_arrow');
+      return;
+    }
+    playAction.setIcon(physicsStore.state.preview.playback === 'playing' ? 'pause' : 'play_arrow');
   }
 }
 
@@ -78,6 +91,7 @@ const BLOCKED_ANIMATION_EDIT_ACTIONS = [
 export function attachNativeTimeline(): () => void {
   const restores: Array<() => void> = [];
   const physics = () => typeof Modes !== 'undefined' && Modes.id === PHYSICS_MODE_ID && isSupportedProject();
+  const simActive = () => physics() && hasActivePhysicsSimulation();
 
   const extendCondition = (item: any) => {
     if (!item) return;
@@ -307,7 +321,7 @@ export function attachNativeTimeline(): () => void {
     const originalClick = playAction.onClick;
     const originalDirectClick = playAction.click;
     const runPlay = function (this: any, event?: Event) {
-      if (!physics()) {
+      if (!simActive()) {
         return originalClick ? originalClick.call(this, event) : originalDirectClick?.call(this, event);
       }
       physicsStore.state.preview.syncWithAnimation = true;
@@ -332,7 +346,7 @@ export function attachNativeTimeline(): () => void {
     const originalClick = startAction.onClick;
     const originalDirectClick = startAction.click;
     const runStart = function (this: any, event?: Event) {
-      if (!physics()) {
+      if (!simActive()) {
         return originalClick ? originalClick.call(this, event) : originalDirectClick?.call(this, event);
       }
       setPreviewTime(0);
@@ -374,7 +388,18 @@ export function attachNativeTimeline(): () => void {
     const onClick = forthAction.onClick;
     forthAction.condition = () => physics() || Condition(condition);
     forthAction.onClick = function (...args: any[]) {
-      if (!physics()) return onClick.apply(this, args);
+      if (!simActive()) {
+        if (physics()) {
+          const panel = Prop.active_panel;
+          try {
+            Prop.active_panel = 'timeline';
+            return onClick.apply(this, args);
+          } finally {
+            Prop.active_panel = panel;
+          }
+        }
+        return onClick.apply(this, args);
+      }
       physicsStore.state.preview.syncWithAnimation = true;
       physicsStore.setPreviewSpeed(getNativeSpeedMultiplier());
       physicsStore.stepPreviewFrame();
@@ -421,7 +446,7 @@ export function attachNativeTimeline(): () => void {
   // Timeline.start() still draws one native frame after timeline_play. The
   // displayed handler reapplies the live physics result to that frame too.
   const onTimelinePlay = Blockbench.on('timeline_play', () => {
-    if (internal || !physics()) return;
+    if (internal || !simActive()) return;
     pauseNativeTimeline();
     physicsStore.state.preview.syncWithAnimation = true;
     physicsStore.setPreviewSpeed(getNativeSpeedMultiplier());
@@ -431,7 +456,7 @@ export function attachNativeTimeline(): () => void {
     syncPlayButtonIcon();
   });
   const onTimelinePause = Blockbench.on('timeline_pause', () => {
-    if (!internal && physics() && physicsStore.state.preview.playback !== 'stopped') {
+    if (!internal && simActive() && physicsStore.state.preview.playback !== 'stopped') {
       physicsStore.setPlayback('paused');
     }
   });

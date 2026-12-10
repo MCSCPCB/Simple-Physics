@@ -3,8 +3,8 @@ import { apiSettings } from './api.mjs';
 
 export const materialName = (i, key) => `v.material_${i}_${key.toLowerCase()}`;
 export const materialValue = (rig, i, key) => `(v.has_material?${materialName(i,key)}:(${rig.bodies[i][key]}))`;
-export const inverseMass = (rig, i) => rig.bodies[i].kinematic?'0':`(v.has_material?1/${materialName(i,'mass')}:(${rig.bodies[i].inverseMass}))`;
-export const inverseInertia = (rig, i, k) => rig.bodies[i].kinematic?'0':`(v.has_material?(${rig.bodies[i].inverseInertia[k]})*(${rig.bodies[i].mass})/${materialName(i,'mass')}:(${rig.bodies[i].inverseInertia[k]}))`;
+export const inverseMass = (rig, i) => rig.bodies[i].kinematic?'0':`(${rig.bodies[i].driven?`${rig.bodies[i].driven}?0:`:''}v.has_material?1/${materialName(i,'mass')}:(${rig.bodies[i].inverseMass}))`;
+export const inverseInertia = (rig, i, k) => rig.bodies[i].kinematic?'0':`(${rig.bodies[i].driven?`${rig.bodies[i].driven}?0:`:''}v.has_material?(${rig.bodies[i].inverseInertia[k]})*(${rig.bodies[i].mass})/${materialName(i,'mass')}:(${rig.bodies[i].inverseInertia[k]}))`;
 const states = [...axes,...axes.map(k=>'v'+k),...axes.map(k=>'w'+k),...quat.map(k=>'q'+k)];
 const tensorKeys = ['xx','yy','zz','xy','xz','yz'];
 

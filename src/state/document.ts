@@ -16,6 +16,12 @@ function merge(template: any, input: any, path: string): any {
   if (input === undefined) return clone(template);
   if (Array.isArray(template)) {
     if (!Array.isArray(input)) return fail(path, '需要数组');
+    const entry = path.endsWith('.seams') ? { a: '', b: '', stiffness: 50, damping: 1, length: -1 }
+      : path.endsWith('.referencePoints') ? { key:'',position:[0,0,0] }
+      : path.endsWith('.compoundShapes') ? { bone: '', cube: 0, shape: 'box' }
+      : path === 'tracks' ? { target: '', property: 'pin', enabled: true, loop: false, keyframes: [] }
+      : path.endsWith('.keyframes') ? { time: 0, value: 1 } : undefined;
+    if (entry) return input.map((v, i) => merge(entry, v, `${path}[${i}]`));
     return input.map((v, i) => {
       if (typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) {
         return fail(`${path}[${i}]`, '需要字符串或有限数值');
@@ -48,6 +54,24 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     return fail('schemaVersion', `不支持版本 ${input.schemaVersion}`);
   }
   const result = createDefaultProjectDocument();
+  result.tracks = merge([], input.tracks, 'tracks');
+  if(result.tracks.length>32)fail('tracks','最多 32 条参数轨道');
+  const trackKeys=new Set<string>();
+  for(const track of result.tracks){
+    const key=`${track.target}/${track.property}`;
+    if(trackKeys.has(key))fail('tracks','同一个参数只能有一条轨道');
+    trackKeys.add(key);
+    choice(track.property,['field_strength','pin','goal','damping','active','animated'],key);
+    if(!track.keyframes.length||track.keyframes.length>64)fail(key,'每条轨道需要 1–64 个关键帧');
+    let previous=-1;
+    for(const frame of track.keyframes){
+      bounds(frame.time,key,0,600);
+      bounds(frame.value,key,track.property==='field_strength'?-100:0,
+        track.property==='field_strength'||track.property==='damping'?100:1);
+      if(frame.time<=previous)fail(key,'关键帧时间必须递增且不重复');
+      previous=frame.time;
+    }
+  }
   result.world = merge(result.world, input.world, 'world');
   const w = result.world;
   bounds(w.unitsPerMeter, 'world.unitsPerMeter', 0.001, 100000);
@@ -69,6 +93,25 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     if (!safeKey(id)) fail('groups', '非法组标识');
     const g = merge(createDefaultGroupPhysics(id), raw, `groups.${id}`);
     g.groupUuid = id;
+    const references=new Set<string>();
+    for(const point of g.referencePoints){
+      if(references.has(point.key)||point.position.length!==3||point.position.some((n:unknown)=>typeof n!=='number'))
+        fail(id,'参考形状包含重复点或无效坐标');
+      references.add(point.key);
+    }
+    if(g.referencePoints.length>256)fail(id,'参考形状超过 256 个点');
+    for(const seam of g.seams){
+      if(!seam.a||!seam.b||seam.a===seam.b)fail(id,'连接需要两个不同的生成点');
+      bounds(seam.stiffness,id,0,10000);bounds(seam.damping,id,0,10000);bounds(seam.length,id,-1,10000);
+    }
+    if(g.seams.length>128)fail(id,'每组最多 128 条手动连接');
+    for(const shape of g.rigidBody.compoundShapes){
+      choice(shape.shape,['box','sphere','capsule'],id);bounds(shape.cube,id,0,10000,true);
+    }
+    bounds(g.interactions.maxCorrection,id,0,10000);
+    if(g.interactions.collisionCollections.some((n:number)=>!Number.isInteger(n)||n<1||n>8))fail(id,'碰撞集合应为 1–8');
+    for(const list of [g.interactions.excludeGroups,g.interactions.fieldIds,g.cloth.pinZoneIds,g.softBody.pinZoneIds])
+      if(list.some((n:unknown)=>typeof n!=='string'))fail(id,'引用列表需要字符串');
     for(const collider of [g.rigidBody,g.collision])for(const key of ['colliderPosition','colliderRotation']){
       if(collider[key].length!==3)fail(id,`${key} 需要三个分量`);
     }
@@ -103,7 +146,7 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     for (const k of ['friction','aeroFactor']) bounds(g.softBody[k], `${id}.softBody.${k}`, 0, 100);
     bounds(g.softBody.length, `${id}.softBody.length`, -90, 1000);
     for(const k of ['ballSize','ballStiff','ballDamp'])bounds(g.softBody[k],`${id}.softBody.${k}`,0,k==='ballSize'?10:1);
-    for(const w of [g.cloth.fieldWeights,g.softBody.fieldWeights])
+    for(const w of [g.rigidBody.fieldWeights,g.cloth.fieldWeights,g.softBody.fieldWeights])
       for(const [key,value]of Object.entries(w))bounds(value as number,`${id}.fieldWeights.${key}`,0,100);
     for (const k of ['thicknessOuter','thicknessInner','friction','damping','stickiness','fieldAbsorption']) bounds(g.collision[k], `${id}.collision.${k}`, 0, 100);
     if ([g.rigidBody.enabled, g.cloth.enabled, g.softBody.enabled].filter(Boolean).length > 1) {
@@ -124,12 +167,20 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
       if (value[key].length !== 3 || value[key].some((n: unknown) => typeof n !== 'number' || !Number.isFinite(n))) fail(raw.id, `${key} 需要三个有限数值`);
     }
     if(value.kind==='pin_zone'){
+      choice(value.followMode,['bone','soft_body'],`${raw.id}.followMode`);
+      choice(value.channel,['pin','goal','mass','stiffness','damping'],`${raw.id}.channel`);
+      bounds(value.value,`${raw.id}.value`,0,100);
+      if(value.channel==='mass'&&value.value<=0)fail(raw.id,'质量倍率必须大于 0');
+      if(value.pointKeys.some((k:unknown)=>typeof k!=='string'))fail(raw.id,'点选择需要字符串');
       choice(value.shape,['box','sphere','capsule'],`${raw.id}.shape`);
       bounds(value.radius,`${raw.id}.radius`,0,10000);bounds(value.weight,`${raw.id}.weight`,0,1);
       bounds(value.falloff,`${raw.id}.falloff`,0,10000);
       value.scale.forEach((n:number)=>bounds(n,`${raw.id}.scale`,.000001,10000));
     }
     if(value.kind==='force_field'){
+      bounds(value.quadraticDrag,raw.id,0,100);
+      bounds(value.coneAngle,raw.id,.1,89.9);
+      bounds(value.axialDistance,raw.id,0,100000);
       choice(value.fieldType,['wind','force','vortex','turbulence','magnetic','drag','harmonic'],`${raw.id}.fieldType`);
       choice(value.shape,['point','plane','line'],`${raw.id}.shape`);
       choice(value.falloffType,['sphere','tube','cone'],`${raw.id}.falloffType`);
@@ -152,6 +203,12 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     }
     return value;
   });
+  for(const track of result.tracks){
+    const group=result.groups[track.target];
+    if(track.property==='field_strength'){
+      if(!result.virtualObjects.some(v=>v.id===track.target&&v.kind==='force_field'))fail(track.target,'轨道引用的力场不存在');
+    }else if(!group)fail(track.target,'轨道引用的分组不存在');
+  }
   if (input.bindings !== undefined) {
     if (!object(input.bindings)) fail('bindings', '需要对象');
     result.bindings = {};
@@ -194,8 +251,10 @@ export function remapDocument(document: PhysicsProjectDocument, bones: BoneBindi
   result.groups = Object.fromEntries(Object.entries(result.groups).map(([id, g]) => {
     g.groupUuid = ref(id);
     g.cloth.edgePins.targetGroupUuid = ref(g.cloth.edgePins.targetGroupUuid);
+    g.interactions.excludeGroups=g.interactions.excludeGroups.map(ref);
     return [g.groupUuid, g];
   }));
+  result.tracks.forEach(t=>{if(t.property!=='field_strength')t.target=ref(t.target);});
   for (const v of result.virtualObjects) {
     v.parentGroupUuid = ref(v.parentGroupUuid);
     if (v.kind === 'constraint') { v.objectAUuid = ref(v.objectAUuid); v.objectBUuid = ref(v.objectBUuid); }

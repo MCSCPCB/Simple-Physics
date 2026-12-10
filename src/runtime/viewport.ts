@@ -1,13 +1,14 @@
 import { physicsStore } from '../state/store';
 import type { PreviewDisplayOptions, VirtualPhysicsObject, Vec3 } from '../types/physics';
 import { currentGeometry } from './blockbench';
-import { rigidCollisionShapes } from './collision-shapes';
+import { rigidCollisionShapes, animatedCollisionShapes, physicsBoneOwners } from './collision-shapes';
 import { Overlay } from './ragdoll/blockbench/overlay.js';
-import { displayRotation, quaternionEuler } from './ragdoll/rig.js';
+import { displayRotation, quaternionEuler, boneFrames, toLocal } from './ragdoll/rig.js';
 import { modelRotation } from './ragdoll/core/math.mjs';
 import { createTerrainMesh } from './terrain';
+import { deformableSelectionPoints, type Point } from './deformable-geometry';
 
-type Entry = { object: Pick<VirtualPhysicsObject,'id'|'enabled'|'visible'|'position'|'rotation'> & {kind:VirtualPhysicsObject['kind']|'collider'}; node: THREE.Object3D; groupUuid?:string };
+type Entry = { object: Pick<VirtualPhysicsObject,'id'|'enabled'|'visible'|'position'|'rotation'> & {kind:VirtualPhysicsObject['kind']|'collider'}; node: THREE.Object3D; groupUuid?:string; updateCollider?:()=>void };
 type Handle = { node: THREE.Object3D; axis: number; rotate: boolean };
 const colors = [0xf06b68, 0x83c868, 0x679de8];
 const radians = Math.PI / 180;
@@ -80,8 +81,11 @@ export class PhysicsViewport {
     let geometry;
     try { geometry = currentGeometry(); }
     catch { return; }
-    const flexibleBones=new Set(Object.values(doc.groups).filter(g=>g.cloth.enabled||g.softBody.enabled).map(g=>groups.get(g.groupUuid)?.name));
-    const rigidGeometry={...geometry,bones:geometry.bones.map(b=>flexibleBones.has(b.name)?{...b,cubes:[]}:b)};
+    const ownership=physicsBoneOwners(doc,geometry,Group.all.map(g=>({uuid:g.uuid,name:g.name,path:''})));
+    const rigidGeometry={...geometry,bones:geometry.bones.map(b=>{
+      const owner=ownership.get(b.name);
+      return owner&&!owner.rigidBody.enabled?{...b,cubes:[]}:b;
+    })};
     const world = doc.world.virtualGround;
     if (world.enabled) {
       if (world.mode === 'terrain') this.ground = createTerrainMesh(world);
@@ -98,12 +102,10 @@ export class PhysicsViewport {
     for (const [uuid, config] of Object.entries(doc.groups)) {
       const group = groups.get(uuid);
       if (!group?.mesh || !config.rigidBody.enabled && !config.collision.enabled) continue;
-      const rigid = config.rigidBody.enabled, r = config.rigidBody, c = config.collision;
-      // Independent collision components contain direct cubes, matching deformable-geometry.
-      const source = rigid ? rigidGeometry : { ...geometry, bones: geometry.bones.filter(b => b.name === group.name).map(b => ({ ...b, parent: undefined, rotation: [0, 0, 0] })) };
+      const rigid = config.rigidBody.enabled, r = config.rigidBody;
       const shapes = rigid
-        ?rigidCollisionShapes(source,group.name,rigidOwners,r.collisionShape,r.useMargin?r.collisionMargin*16:0,r)
-        :rigidCollisionShapes(source,group.name,new Set([group.name]),c.shape==='auto_cubes'?'compound':c.shape,c.thicknessOuter*16,c);
+        ?rigidCollisionShapes(rigidGeometry,group.name,rigidOwners,r.collisionShape,r.useMargin?r.collisionMargin*16:0,r)
+        :animatedCollisionShapes(geometry,group.name,ownership);
       bodies[uuid] = { id: uuid, bone: group.name, center: geometry.bones.find(b => b.name === group.name)?.pivot ?? [0, 0, 0], shapes };
     }
     this.overlay.draw({ joints: {} }, { bodies }, 0, physicsStore.state.selectedVirtualId ? {} : { type: 'body', body: physicsStore.state.selectedGroupUuid });
@@ -114,20 +116,56 @@ export class PhysicsViewport {
         const c=config.rigidBody.enabled?config.rigidBody:config.collision,node=new THREE.Object3D();
         node.position.fromArray(c.colliderPosition);node.quaternion.copy(objectQuaternion(c.colliderRotation));
         group.mesh.add(node);Project.model_3d.updateMatrixWorld(true);
-        for(const pick of this.overlay.picks)if(pick.body===uuid)node.attach(pick.node);
+        if(config.rigidBody.enabled)for(const pick of this.overlay.picks)if(pick.body===uuid)node.attach(pick.node);
+        // Keep inherited helpers under their animated child meshes. During a
+        // gizmo edit rebuild only their local poses from the shared builder.
+        const updateCollider=config.rigidBody.enabled?undefined:()=>{
+          const shapes=animatedCollisionShapes(geometry,group.name,ownership);
+          for(const pick of this.overlay.picks)if(pick.body===uuid){
+            const shape=shapes[pick.index],child=Group.all.find(g=>g.name===shape.bone);
+            if(!child)continue;
+            pick.node.position.fromArray(this.overlay.local(child,shape.center));
+            const q=modelRotation(shape.rotation??[0,0,0]);
+            pick.node.quaternion.set(q[0],-q[1],-q[2],q[3]);
+          }
+        };
         const object:Entry['object']={
           id:`collider:${uuid}`,kind:'collider',enabled:true,visible:true,
           get position(){return c.colliderPosition;},set position(value){c.colliderPosition=value;},
           get rotation(){return c.colliderRotation;},set rotation(value){c.colliderRotation=value;}
         };
-        this.entries.push({object,node,groupUuid:uuid});this.addGizmo(node);
+        this.entries.push({object,node,groupUuid:uuid,updateCollider});this.addGizmo(node);
       }
     }
+    const selectedPoints=new Map<string,Point[]>(),frames=boneFrames(geometry);
     for (const object of doc.virtualObjects) {
       const parent = object.parentGroupUuid ? groups.get(object.parentGroupUuid)?.mesh : Project.model_3d;
       if (!parent) continue;
       const chosen = object.id === physicsStore.state.selectedVirtualId;
       const color = chosen ? 0xffd166 : object.kind === 'force_field' ? 0x83c868 : object.kind === 'constraint' ? 0xf18fa4 : 0xbda1f1;
+      if(object.kind==='pin_zone'&&object.pointKeys.length){
+        const keys=new Set(object.pointKeys);
+        for(const group of Object.values(doc.groups)){
+          if(!(group.cloth.enabled&&group.cloth.pinZoneIds.includes(object.id)||
+            group.softBody.enabled&&group.softBody.pinZoneIds.includes(object.id)))continue;
+          const owner=groups.get(group.groupUuid),bone=geometry.bones.find(b=>b.name===owner?.name);
+          if(!owner||!bone)continue;
+          let points=selectedPoints.get(group.groupUuid);
+          if(!points){
+            try{points=deformableSelectionPoints(group,geometry,physicsStore.getBoneBindings(),doc);}
+            catch{continue;} // An incomplete topology remains editable in the panel.
+            selectedPoints.set(group.groupUuid,points);
+          }
+          const pivot=bone.pivot??[0,0,0],positions=points.filter(p=>keys.has(p.key)).map(p=>{
+            const local=toLocal(frames.get(bone.name),p.rest).map((n:number,i:number)=>n-pivot[i]);
+            return new THREE.Vector3(-local[0],local[1],local[2]);
+          });
+          const node=new THREE.Points(new THREE.BufferGeometry().setFromPoints(positions),
+            new THREE.PointsMaterial({color,size:chosen ? .8 : .6,depthTest:false,transparent:true,opacity:object.enabled ? .9 : .35}));
+          node.renderOrder=14;owner.mesh.add(node);this.entries.push({object,node});
+        }
+        continue;
+      }
       const node = new THREE.Object3D();
       node.position.fromArray(object.position); node.quaternion.copy(objectQuaternion(object.rotation));
       node.add(this.overlay.marker([0, 0, 0], color, chosen ? .5 : .35));
@@ -203,7 +241,7 @@ export class PhysicsViewport {
     ray.params.Line = { threshold: Math.max(.15, preview.calculateControlScale(new THREE.Vector3()) * .15) };
     return ray;
   }
-  click(event: MouseEvent): void {
+  click(event: MouseEvent, pickedElement?: OutlinerElement): void {
     if (this.suppressClick) { this.suppressClick = false; event.preventDefault(); return; }
     if (!this.active || event.button !== 0 || this.finishDrag) return;
     const preview = main_preview, ray = this.ray(preview, event);
@@ -222,8 +260,23 @@ export class PhysicsViewport {
     }
     if (selected) { physicsStore.selectVirtualObject(selected.object.id); return; }
     const hit = this.overlay.pick(preview, (event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
+    if (hit?.body && this.display?.showColliders) {
+      physicsStore.selectGroupByUuid(hit.body);
+      return;
+    }
+    const raycastHit = !pickedElement ? preview.raycast?.(event) : false;
+    const element = pickedElement ?? (raycastHit ? (raycastHit.cube ?? raycastHit.element) : undefined);
+    let group: Group | undefined;
+    if (element instanceof Group) {
+      group = element;
+    } else if (element && element.parent instanceof Group) {
+      group = element.parent;
+    }
+    if (group) {
+      physicsStore.selectGroupByUuid(group.uuid);
+      return;
+    }
     physicsStore.selectVirtualObject('');
-    if (hit?.body && this.display?.showColliders) physicsStore.selectGroupByUuid(hit.body);
     this.refresh();
   }
   pointerDown(event: PointerEvent): boolean {
@@ -272,6 +325,7 @@ export class PhysicsViewport {
         node.position.copy(origin).addScaledVector(axis, delta).applyMatrix4(parentInverse);
         object.position = node.position.toArray() as Vec3;
       }
+      entry.updateCollider?.();
       physicsStore.state.revision++;
       e.preventDefault(); e.stopPropagation();
     };

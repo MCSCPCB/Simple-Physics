@@ -12,6 +12,8 @@ import { rigidCollisionShapes } from './collision-shapes';
 import { isTerrainBlockSolid } from './terrain';
 import { rigidFieldProgram, validateFields } from './fields';
 import { kinematicProgram } from './kinematic';
+import { parameter, parameterProgram, hasParameter } from './parameters';
+import type { SimulationSnapshot } from './history';
 
 export interface Geometry {
   description: { identifier: string; texture_width?: number; texture_height?: number; [key: string]: any };
@@ -52,6 +54,7 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
     if (g.softBody.enabled) errors.push(`${name}：暂不支持与刚体同时启用软体。`);
     if (g.collision.enabled) errors.push(`${name}：暂不支持在刚体场景中启用独立碰撞体。`);
     if (!g.rigidBody.enabled) continue;
+    for(const id of g.interactions.excludeGroups)if(!names.has(id))errors.push(`${name}：排除的碰撞骨骼不存在。`);
     const r = g.rigidBody;
     if (!['box', 'compound','sphere','capsule'].includes(r.collisionShape)) errors.push(`${name}：请选择盒体、复合盒体、球体或胶囊体。`);
     if (r.collisionSource !== 'final') errors.push(`${name}：碰撞来源须为最终结果。`);
@@ -65,7 +68,11 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
     if (v.breakable || v.overrideIterations) errors.push(`${v.name}：暂不支持可断裂或单独迭代次数。`);
     if (v.scale.some(n => n !== 1)) errors.push(`${v.name}：约束缩放须为 1。`);
     if (v.parentGroupUuid && !names.has(v.parentGroupUuid)) errors.push(`${v.name}：父骨骼不存在。`);
-    if (Object.values(v.angularSprings).some(s => s.enabled) || v.motor.angularEnabled || v.motor.linearEnabled) errors.push(`${v.name}：暂不支持扭转弹簧或马达。`);
+    if (v.motor.angularEnabled || v.motor.linearEnabled) errors.push(`${v.name}：暂不支持马达。`);
+    if(Object.values(v.angularSprings).some(s=>s.enabled)&&!['point','hinge','generic_spring'].includes(v.constraintType))
+      errors.push(`${v.name}：角度弹簧用于点约束、铰链或弹簧约束。`);
+    if(v.constraintType==='hinge'&&(v.angularSprings.x.enabled||v.angularSprings.z.enabled))
+      errors.push(`${v.name}：铰链的角度弹簧沿自身 Y 轴。`);
     if(v.constraintType!=='generic_spring'&&Object.values(v.linearSprings).some(s=>s.enabled))errors.push(`${v.name}：线性弹簧参数仅用于弹簧约束。`);
     if(!['slider','generic_spring'].includes(v.constraintType)&&Object.values(v.linearLimits).some(l=>l.enabled))errors.push(`${v.name}：线性限位仅用于滑块或弹簧。`);
     for(const limit of Object.values(v.linearLimits))if(limit.enabled&&limit.lower>limit.upper)errors.push(`${v.name}：位移下限大于上限。`);
@@ -136,7 +143,9 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
   }
   for (let i = 0; i < active.length; i++) for (let j = i + 1; j < active.length; j++) {
     const a = active[i], b = active[j];
-    if ((a.rigidBody.type==='passive'||!a.rigidBody.dynamic||a.rigidBody.animated) &&
+    if(a.interactions.excludeGroups.includes(b.groupUuid)||b.interactions.excludeGroups.includes(a.groupUuid))continue;
+    if (!hasParameter(document,a.groupUuid,'animated')&&!hasParameter(document,b.groupUuid,'animated')&&
+        (a.rigidBody.type==='passive'||!a.rigidBody.dynamic||a.rigidBody.animated) &&
         (b.rigidBody.type==='passive'||!b.rigidBody.dynamic||b.rigidBody.animated)) continue;
     if (!a.rigidBody.collisionCollections.some(c => b.rigidBody.collisionCollections.includes(c))) continue;
     if (constraints.some(c => c.disableCollisions &&
@@ -149,11 +158,17 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
     joint.linearMode=v.constraintType==='slider'?1:v.constraintType==='generic_spring'?2:0;
     joint.linearLimits=['x','y','z'].map(a=>v.linearLimits[a as keyof typeof v.linearLimits]);
     joint.linearSprings=['x','y','z'].map(a=>v.linearSprings[a as keyof typeof v.linearSprings]);
+    joint.angularSprings=['x','y','z'].map(a=>v.angularSprings[a as keyof typeof v.angularSprings]);
   });
   rig.bodies.forEach((body:any,i:number)=>{
     const r=active[i].rigidBody;
-    body.kinematic=r.type==='passive'||!r.dynamic||r.animated;
-    body.animated=r.animated;
+    body.switchable=hasParameter(document,active[i].groupUuid,'animated');
+    body.driven=body.switchable?`(${parameter(document,active[i].groupUuid,'animated',Number(r.animated))}>=0.5)`:undefined;
+    body.kinematic=!body.switchable&&(r.type==='passive'||!r.dynamic||r.animated);
+    body.animated=r.animated||body.switchable;
+    body.gravityWeight=r.fieldWeights.gravity;
+    body.dampingMultiplier=parameter(document,active[i].groupUuid,'damping',1);
+    body.maxContactCorrection=active[i].interactions.maxCorrection;
     body.sleepSettings={enabled:r.useDeactivation,start:r.startDeactivated,linear:r.deactivateLinearVelocity,angular:r.deactivateAngularVelocity};
     const parentName=bones.get(body.bone)?.parent;
     if(parentName&&!owners.has(parentName))body.liveParent={bone:parentName,pivot:bones.get(parentName)?.pivot??[0,0,0]};
@@ -166,7 +181,7 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
   const gravity = world.useGravity ? world.gravity : [0, 0, 0];
   const fields=rigidFieldProgram(document,names,rig,geometry),kinematics=kinematicProgram(rig);
   const raw = createProgram(rig, { preview: true, extensions:{
-    frame:[kinematics.frame,fields.frame],step:[kinematics.step,fields.step]
+    frame:[parameterProgram(document),kinematics.frame,fields.frame],step:[kinematics.step,fields.step]
   }, parameters: {
     'v.ragdoll_simulation_time_scale': world.timeScale,
     'v.ragdoll_simulation_gravity_vector': 1,
@@ -180,7 +195,7 @@ export function compileRigidScene(scene: RigidScene, id: string, reservedNames: 
   const animation=program.animation;
   program.animation=(...args:any[])=>{
     const result=animation(...args);
-    for(const body of scene.rig.bodies)if(body.animated)delete result.bones[body.bone];
+    for(const body of scene.rig.bodies)if(body.animated&&!body.switchable)delete result.bones[body.bone];
     return result;
   };
   return program;
@@ -211,9 +226,12 @@ export function simulateRigidScene(scene: RigidScene, poses: Record<string, any>
     for (const run of roots) if (run) { compile.resetTemps(scope); run(scope); }
   };
   initialize(scope); step(0); step(0);
-  return { scope, step,setPoses:(poses:Record<string,any>)=>{queryPoses.clear();for(const[name,pose]of Object.entries(poses))queryPoses.set(name.toLowerCase(),pose);},
+  return { scope, step,
+    snapshot:():SimulationSnapshot=>({variables:structuredClone({...scope.v}),time:q.life_time,seed}),
+    restore:(saved:SimulationSnapshot)=>{for(const key of Object.keys(scope.v))scope.v[key]=structuredClone(saved.variables[key]);q.life_time=saved.time;q.delta_time=0;seed=saved.seed??12345;compile.resetTemps(scope);},
+    setPoses:(poses:Record<string,any>)=>{queryPoses.clear();for(const[name,pose]of Object.entries(poses))queryPoses.set(name.toLowerCase(),pose);},
     transforms: () => scene.rig.bodies.map((body: any, i: number) => ({
     bone: body.bone, position: ['x', 'y', 'z'].map(k => scope.v[`out${i}p${k}`]),
     rotation: ['x', 'y', 'z'].map(k => scope.v[`out${i}r${k}`]), scale: [1, 1, 1].map(() => (1 - scope.v[`pose${i}hidden`])*(body.liveParent?scope.v[`out${i}s`]:1))
-  })).filter((_:any,i:number)=>!scene.rig.bodies[i].animated) };
+  })).filter((_:any,i:number)=>!scene.rig.bodies[i].animated||scene.rig.bodies[i].switchable) };
 }

@@ -11,10 +11,15 @@ export class DeformableMesh {
   private debugMaterials:THREE.Material[]=[];
   private geometries:THREE.BufferGeometry[]=[];
   private fallback:THREE.Material|null=null;
+  private animatedUVs:Array<()=>void>=[];
   constructor(scene:DeformableScene,root:THREE.Object3D) {
     this.container.name='simple_physics_deform_preview';
-    const material=Texture.getDefault()?.getMaterial() ?? (this.fallback=new THREE.MeshLambertMaterial({color:0xaec9dc,side:THREE.DoubleSide}));
-    const width=scene.geometry.description.texture_width??64,height=scene.geometry.description.texture_height??64;
+    const cubes=new Map(scene.sourceGeometry.bones.map(b=>{
+      const uuid=scene.bindings.find(binding=>binding.name===b.name)?.uuid;
+      const group=Group.all.find(g=>uuid?g.uuid===uuid:g.name===b.name);
+      // Bedrock's codec emits direct exportable Cube children in this order.
+      return [b.name,group?.children.filter(child=>child instanceof Cube&&child.export!==false) as Cube[]??[]];
+    }));
     for(const tile of scene.tiles) {
       let parent:THREE.Object3D=this.container;
       tile.bones.forEach((name,i)=>{
@@ -29,17 +34,39 @@ export class DeformableMesh {
       geometry.setAttribute('highlight',new THREE.BufferAttribute(new Uint8Array(24),1));
       geometry.clearGroups();
       const uv=geometry.getAttribute('uv') as THREE.BufferAttribute;
+      const indices:number[]=[],materials:THREE.Material[]=[];
       ['east','west','up','down','south','north'].forEach((name,i)=>{
         const face=tile.cube.uv[name];if(!face)return;
-        geometry.addGroup(i*6,6,0);
+        const source=tile.source,native=source?cubes.get(source.bone)?.[source.cube]:undefined;
+        const nativeFace=native?.faces[source?.faces[name] as keyof Cube['faces']];
+        if(nativeFace?.texture===null)return;
+        const texture:any=nativeFace?.getTexture()||Texture.getDefault();
+        const material=texture?.getMaterial()??(this.fallback??=new THREE.MeshLambertMaterial({color:0xaec9dc,side:THREE.DoubleSide}));
+        let materialIndex=materials.indexOf(material);
+        if(materialIndex<0){materialIndex=materials.length;materials.push(material);}
+        geometry.addGroup(indices.length,6,materialIndex);
+        // Match Blockbench updateFaces: omit unused faces from the actual
+        // index buffer. Groups alone do not mask single-material draws.
+        const original=geometry.getIndex()!;
+        for(let j=0;j<6;j++)indices.push(original.getX(i*6+j));
+        const perTexture=typeof Format!=='undefined'&&Format.per_texture_uv_size;
+        const width=perTexture&&texture?texture.getUVWidth():scene.geometry.description.texture_width??64;
+        const height=perTexture&&texture?texture.getUVHeight():scene.geometry.description.texture_height??64;
         let [u,v]=face.uv,[w,h]=face.uv_size;
         if(name==='up'||name==='down'){u+=w;v+=h;w=-w;h=-h;}
         let coords=[[u/width,1-v/height],[(u+w)/width,1-v/height],[u/width,1-(v+h)/height],[(u+w)/width,1-(v+h)/height]];
         for(let rotation=face.uv_rotation??0;rotation>0;rotation-=90)coords=[coords[2],coords[0],coords[3],coords[1]];
-        coords.forEach((c,j)=>uv.setXY(i*4+j,c[0],c[1]));
+        const updateUV=()=>{
+          const frames=texture?.frameCount||1,current=texture?.currentFrame||0;
+          coords.forEach((c,j)=>uv.setXY(i*4+j,c[0],1-(1-c[1]+current)/frames));
+          uv.needsUpdate=true;
+        };
+        updateUV();
+        if(texture?.frameCount>1)this.animatedUVs.push(updateUV);
       });
+      geometry.setIndex(indices);
       uv.needsUpdate=true;
-      const mesh=new THREE.Mesh(geometry,material);
+      const mesh=new THREE.Mesh(geometry,materials);
       mesh.position.set(-(tile.cube.origin[0]+tile.cube.size[0]/2-tile.pivot[0]),
         tile.cube.origin[1]+tile.cube.size[1]/2-tile.pivot[1],tile.cube.origin[2]+tile.cube.size[2]/2-tile.pivot[2]);
       mesh.frustumCulled=false;parent.add(mesh);this.geometries.push(geometry);
@@ -68,6 +95,7 @@ export class DeformableMesh {
     root.add(this.container,this.colliders,this.pins,this.subdivisions);
   }
   updateDebug(scene:DeformableScene,v:Record<string,any>){
+    this.animatedUVs.forEach(update=>update());
     this.colliderMeshes.forEach((mesh,i)=>{
       const cy=v.dcy,sy=v.dsy,position=[v[`dct${i}x`]-v.doriginx,v[`dct${i}y`]-v.doriginy,v[`dct${i}z`]-v.doriginz];
       const center=[-cy*position[0]-sy*position[2],position[1],sy*position[0]-cy*position[2]];
@@ -92,5 +120,6 @@ export class DeformableMesh {
     this.geometries.forEach(g=>g.dispose());this.geometries=[];
     this.debugMaterials.forEach(m=>m.dispose());this.debugMaterials=[];
     this.fallback?.dispose();this.fallback=null;
+    this.animatedUVs=[];
   }
 }

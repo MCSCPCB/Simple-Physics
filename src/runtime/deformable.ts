@@ -9,9 +9,12 @@ import { isTerrainBlockSolid } from './terrain';
 import { activeFields, sampleFields } from './fields';
 import { compileRigidScene } from './rigid';
 import { selfCollisionProgram } from './self-collision';
+import { pointCollisionProgram, surfaceCollisionProgram } from './surface-collision';
+import { parameter, parameterProgram, hasParameter } from './parameters';
+import type { SimulationSnapshot } from './history';
 
 const xyz = axes as string[];
-const n = (x:number) => String(Math.round(x*1e10)/1e10);
+const n = (x:number|string) => typeof x==='string'?x:String(Math.round(x*1e10)/1e10);
 const p = (i:number,a:string) => `v.dp${i}${a}`;
 const velocity = (i:number,a:string) => `v.dv${i}${a}`;
 const anchor = (i:number,a:string) => `v.da${i}${a}`;
@@ -90,7 +93,22 @@ export function deformableProgram(scene:DeformableScene) {
   const fieldBones=fields.map(field=>field.parentGroupUuid?groupNames.get(field.parentGroupUuid):undefined);
   const bones=[...new Set([...points.map(p=>p.bone),...owners.map(o=>o.bone),...scene.colliders.map(c=>c.bone),...fieldBones.filter((b):b is string=>!!b)])];
   const boneIndex=new Map(bones.map((b,i)=>[b,i]));
-  const dt=1/(20*document.world.substepsPerFrame), invMass=points.map(p=>p.pin>=1?0:1/p.mass);
+  const control=(owner:number,key:'pin'|'goal'|'damping'|'active')=>parameter(document,owners[owner].config.groupUuid,key,1);
+  const dynamicPins=owners.map(o=>hasParameter(document,o.config.groupUuid,'pin'));
+  const fixed=(point:Point)=>!!point.passive||point.pin>=1&&!dynamicPins[point.owner];
+  const dt=1/(20*document.world.substepsPerFrame), invMass=points.map((point,i)=>
+    dynamicPins[point.owner]&&point.pin>0?`v.dmass${i}`:fixed(point)?0:1/point.mass);
+  const hardPin=(point:Point)=>dynamicPins[point.owner]&&point.pin>0?`${n(point.pin)}*${control(point.owner,'pin')}>=1`:fixed(point)?'1':'0';
+  const ownerOrder=scene.ownerOrder??owners.map((_,i)=>i);
+  const weighted=(point:Point,read:(id:number)=>string)=>point.attachment!.ids
+    .map((id,k)=>`(${read(id)})*${n(point.attachment!.weights[k])}`).join('+');
+  const attachedAnchors=(owner:number,live=false)=>points.flatMap((point,i)=>
+    point.owner===owner&&!point.passive&&point.attachment?xyz.map(a=>A(anchor(i,a),weighted(point,id=>
+      live?`(${hardPin(points[id])})?${anchor(id,a)}:${p(id,a)}`:p(id,a)))):[]);
+  const attachPins=(owner:number)=>points.flatMap((point,i)=>point.owner===owner&&!point.passive&&point.attachment
+    ?[If(hardPin(point),xyz.map(a=>A(p(i,a),anchor(i,a))))]:[]);
+  const stepTarget=(point:Point,i:number,a:string)=>point.attachment?anchor(i,a)
+    :`math.lerp(${oldAnchor(i,a)},${anchor(i,a)},(v.dstep+1)/v.dsteps)`;
   const ownerScale=(owner:number)=>`v.dfs${boneIndex.get(owners[owner].bone)}`;
   const fieldCapture=fields.map((field,i)=>{
     const parentBone=fieldBones[i],parent=parentBone===undefined?undefined:boneIndex.get(parentBone);
@@ -110,9 +128,12 @@ export function deformableProgram(scene:DeformableScene) {
   });
   const fieldAcceleration=(point:Point,i:number)=>{
     const owner=owners[point.owner],weights=owner.config.cloth.enabled?owner.config.cloth.fieldWeights:owner.config.softBody.fieldWeights;
-    return sampleFields(fields,'v.dfield',xyz.map(a=>p(i,a)),point.mass,weights);
+    return sampleFields(fields,'v.dfield',xyz.map(a=>p(i,a)),point.mass,weights,'q.life_time','t.field','1',
+      xyz.map(a=>`${velocity(i,a)}/v.dunits`),owner.config.interactions,document);
   };
   const capture=[
+    parameterProgram(document),
+    points.map((point,i)=>typeof invMass[i]==='string'?A(n(invMass[i]),`(${hardPin(point)})?0:${n(1/point.mass)}`):[]),
     A('v.dcy','math.cos(q.body_y_rotation)'),A('v.dsy','math.sin(q.body_y_rotation)'),
     A('v.dunits','1/math.max(q.model_scale,0.000001)'),
     A('v.dreset','!v.dready||q.delta_time>0.25||math.abs(v.dunits-v.dlastunits)>0.00001'),
@@ -128,7 +149,7 @@ export function deformableProgram(scene:DeformableScene) {
     xyz.map(a=>A(`v.dorigin${a}`,`(v.dnow${a}-v.dbase${a})*v.dunits`)),
     bones.map((bone,i)=>frame(bone,i,scene)),
     fieldCapture,
-    points.map((point,i)=>xyz.map((a,k)=>A(anchor(i,a),worldPoint(boneIndex.get(point.bone)!,point.local,k)))),
+    points.map((point,i)=>point.passive?[]:xyz.map((a,k)=>A(anchor(i,a),worldPoint(boneIndex.get(point.bone)!,point.local,k)))),
     scene.colliders.map((c,i)=>{
       const f=boneIndex.get(c.bone)!, q=modelRotation(c.rotation);
       return [xyz.map((a,k)=>A(`v.dct${i}${a}`,worldPoint(f,c.center,k))),
@@ -136,28 +157,37 @@ export function deformableProgram(scene:DeformableScene) {
           const column=rotate(q,[0,1,2].map(k=>Number(j===k)));
           return [0,1,2].map(k=>A(`v.dcr${i}${k}${j}`,column.map((v:number,l:number)=>`${n(v)}*v.dfr${f}${k}${l}`).join('+')));
         }),
-        xyz.map((a,k)=>A(`v.dch${i}${a}`,`${n(c.half[k])}*v.dfs${f}`))];
+        xyz.map((a,k)=>A(`v.dch${i}${a}`,`${n(c.half[k])}*v.dfs${f}`)),
+        xyz.map((a,k)=>[
+          A(`v.dcb${i}${a}`,xyz.map((b,l)=>`math.abs(v.dcr${i}${k}${l})*v.dch${i}${b}`).join('+')),
+          A(`v.dce${i}${a}`,[0,1,2].map(l=>`math.abs(v.dcr${i}${k}${l})`).join('+'))
+        ])];
     }),
     // A change of scale changes all rest lengths/volumes; reseed consistently.
     owners.map((_,i)=>[If(`math.abs(${ownerScale(i)}-v.dscale${i})>0.00001`,A('v.dreset',1)),A(`v.dscale${i}`,ownerScale(i))]),
     If('v.dreset',[
-      points.map((_,i)=>xyz.map(a=>[A(p(i,a),anchor(i,a)),A(`v.dq${i}${a}`,anchor(i,a)),A(oldAnchor(i,a),anchor(i,a)),A(velocity(i,a),0)])),
+      points.map((point,i)=>point.passive?[]:xyz.map(a=>[A(p(i,a),anchor(i,a)),A(`v.dq${i}${a}`,anchor(i,a)),A(oldAnchor(i,a),anchor(i,a)),A(velocity(i,a),0)])),
       A('v.dacc',0),A('v.dquiet',0),A('v.dsleep',0),A('v.dready',1)
     ]),
+    ownerOrder.map(i=>attachedAnchors(i,true)),
     // Compare animated pin/goal targets and colliders, not the simulated positions.
     A('v.dchanged',0),
-    points.map((point,i)=>point.pin || owners[point.owner].config.softBody.enabled&&owners[point.owner].config.softBody.useGoal
+    points.map((point,i)=>!point.passive&&(point.pin || owners[point.owner].config.softBody.enabled&&owners[point.owner].config.softBody.useGoal)
       ?xyz.map(a=>A('v.dchanged',`math.max(v.dchanged,math.abs(${anchor(i,a)}-${oldAnchor(i,a)}))`)):[]),
-    scene.colliders.map((_,i)=>[...xyz.map(a=>`t${i}${a}`),...[0,1,2].flatMap(k=>[0,1,2].map(j=>`r${i}${k}${j}`))].map(k=>[
-      A('v.dchanged',`math.max(v.dchanged,math.abs(v.dc${k}-v.dlastc${k}))`),A(`v.dlastc${k}`,`v.dc${k}`)])),
-    points.map((point,i)=>point.pin>=1||owners[point.owner].config.cloth.enabled&&!owners[point.owner].config.cloth.collisions.enabled?[]:[
+    scene.colliders.map((c,i)=>[
+      If(`v.dfh${boneIndex.get(c.bone)}!=v.dlasthidden${i}`,A('v.dchanged',1)),
+      A(`v.dlasthidden${i}`,`v.dfh${boneIndex.get(c.bone)}`),
+      [...xyz.flatMap(a=>[`t${i}${a}`,`h${i}${a}`]),...[0,1,2].flatMap(k=>[0,1,2].map(j=>`r${i}${k}${j}`))].map(k=>[
+      A('v.dchanged',`math.max(v.dchanged,math.abs(v.dc${k}-v.dlastc${k}))`),A(`v.dlastc${k}`,`v.dc${k}`)])
+    ]),
+    points.map((point,i)=>fixed(point)||owners[point.owner].config.cloth.enabled&&!owners[point.owner].config.cloth.collisions.enabled?[]:[
       terrainProbe(i,`${n(point.radius)}*${ownerScale(point.owner)}`),
       If(`t.solid!=v.dterrain${i}`,A('v.dchanged',1)),A(`v.dterrain${i}`,'t.solid')
     ]),
     // As in ClothPhysics.wake(), compare the environment with the last solved
     // step. Constant wind can settle; only a changed force wakes a sleeping grid.
     fields.length?If('v.dsleep',points.map((point,i)=>{
-      if(point.pin>=1)return [];
+      if(fixed(point))return [];
       const force=fieldAcceleration(point,i);
       return [force.nodes,xyz.map((a,k)=>A('v.dchanged',`math.max(v.dchanged,math.abs(${force.acceleration[k]}-v.dlastforce${i}${a}))`))];
     })):[],
@@ -165,28 +195,32 @@ export function deformableProgram(scene:DeformableScene) {
     A('v.dacc',`math.min(v.dacc+math.clamp(q.delta_time,0,0.1)*${n(document.world.timeScale)},${n(dt*6)})`),
     A('v.dsteps',`math.min(6,math.floor((v.dacc+0.00000001)/${n(dt)}))`),
     A('v.dacc',`v.dacc-v.dsteps*${n(dt)}`),A('v.dstep',0),
-    owners.map((o,i)=>A(`v.dh${i}`,dt*(o.config.softBody.enabled?o.config.softBody.speed:1)))
+    owners.map((o,i)=>A(`v.dh${i}`,`${dt*(o.config.softBody.enabled?o.config.softBody.speed:1)}*(${control(i,'active')}>=0.5)`))
   ];
   const integrate=points.map((point,i)=>{
+    if(point.passive)return [];
     const owner=owners[point.owner],cloth=owner.config.cloth.enabled,c=owner.config.cloth,s=owner.config.softBody;
     const h=`v.dh${point.owner}`, gravity=document.world.useGravity?document.world.gravity:[0,0,0],weight=(cloth?c.fieldWeights:s.fieldWeights).gravity;
-    const drag=cloth?c.airDamping:s.aeroFactor;
+    const drag=`${n((cloth?c.airDamping:s.aeroFactor)*point.damping)}*${control(point.owner,'damping')}`;
     const force=fieldAcceleration(point,i);
-    const decay=`math.exp(-(${n(drag)}+${fields.length?force.drag:'0'})*${h})`;
+    const dragTotal=`(${drag})+${fields.length?force.drag:'0'}`;
     return [
       xyz.map(a=>A(`v.dq${i}${a}`,p(i,a))),
-      point.pin>=1 ? xyz.map(a=>[
-        A(p(i,a),`math.lerp(${oldAnchor(i,a)},${anchor(i,a)},(v.dstep+1)/v.dsteps)`),A(velocity(i,a),0)
-      ]) : If(`${h}>0`,[
+      If(hardPin(point),xyz.map(a=>[
+        A(p(i,a),stepTarget(point,i,a)),
+        A(velocity(i,a),dynamicPins[point.owner]?`(${anchor(i,a)}-${oldAnchor(i,a)})/math.max(v.dsteps*${h},0.000001)`:0)
+      ]),If(`${h}>0`,[
         // Evaluate each field's shared geometry/noise once per point, not once
         // for each coordinate. Drag is exponential damping, so large valid
         // coefficients cannot reverse or explode particle speed.
         fields.length?force.nodes:[],
+        A('t.drag',dragTotal),A('t.decay',`math.exp(-t.drag*${h})`),
+        A('t.force_dt',`t.drag>0.000001?(1-t.decay)/t.drag:${h}`),
         xyz.map((a,k)=>[
         fields.length?A(`v.dlastforce${i}${a}`,force.acceleration[k]):[],
-        A(velocity(i,a),`(${velocity(i,a)}+(${n(gravity[k]*weight)}+${fields.length?force.acceleration[k]:'0'})*v.dunits*${h})*${decay}`),
+        A(velocity(i,a),`${velocity(i,a)}*t.decay+(${n(gravity[k]*weight)}+${fields.length?force.acceleration[k]:'0'})*v.dunits*t.force_dt`),
         A(p(i,a),`${p(i,a)}+${velocity(i,a)}*${h}`)
-      ])])
+      ])]))
     ];
   });
   const linkConstraint=(link:Link)=>{
@@ -197,9 +231,9 @@ export function deformableProgram(scene:DeformableScene) {
       A('t.len',`math.max(${length('t.d')},0.000001)`),
       A('t.rest',`${n(link.length)}*${ownerScale(owner)}`),
       A('t.k',`t.len>t.rest?${n(link.pull)}:${n(link.push)}`),
-      If(`t.k>0&&v.dh${owner}>0`,[
+      If(`t.k>0&&v.dh${owner}>0&&(${n(wa)}+${n(wb)})>0`,[
         A('t.alpha',`1/(t.k*100*v.dh${owner}*v.dh${owner})`),
-        A('t.correction',`(t.len-t.rest)/(t.len*(${n(wa+wb)}+t.alpha))`),
+        A('t.correction',`(t.len-t.rest)/(t.len*(${n(wa)}+${n(wb)}+t.alpha))`),
         xyz.map(k=>[wa?A(p(a,k),`${p(a,k)}+t.d${k}*t.correction*${n(wa)}`):[],
           wb?A(p(b,k),`${p(b,k)}-t.d${k}*t.correction*${n(wb)}`):[]])
       ])
@@ -208,7 +242,7 @@ export function deformableProgram(scene:DeformableScene) {
   // Matthias Müller's Ten Minute Physics #10: oriented tet volume gradients.
   // This is the scalar Molang adaptation; the reference algorithm is not a cape feature.
   const volumeConstraint=(tet:Tet)=>{
-    const stiffness=owners[tet.owner].config.softBody.volumeStiffness;
+    const stiffness=Math.min(1,owners[tet.owner].config.softBody.volumeStiffness*tet.ids.reduce((sum,i)=>sum+points[i].stiffness,0)/4);
     if(!stiffness)return [];
     const order=[[1,3,2],[0,2,3],[0,3,1],[0,1,2]],h=`v.dh${tet.owner}`;
     return [
@@ -229,43 +263,18 @@ export function deformableProgram(scene:DeformableScene) {
     ];
   };
   const goals=points.map((point,i)=>{
-    if(point.pin>=1)return [];
-    const s=owners[point.owner].config.softBody,goal=s.enabled&&s.useGoal?Math.min(s.goalStrengthMax,Math.max(s.goalStrengthMin,s.goalStrengthDefault))*s.goalStiffness:0;
-    const stiffness=point.pin>0?point.pin:goal;
-    if(!stiffness)return [];
-    return xyz.map(a=>A(p(i,a),`${p(i,a)}+(math.lerp(${oldAnchor(i,a)},${anchor(i,a)},(v.dstep+1)/v.dsteps)-${p(i,a)})*${n(stiffness>=1?1:1-Math.exp(-stiffness*dt*12))}`));
+    if(fixed(point))return [];
+    const s=owners[point.owner].config.softBody,goal=s.enabled&&s.useGoal?Math.min(s.goalStrengthMax,Math.max(s.goalStrengthMin,s.goalStrengthDefault*point.goal))*s.goalStiffness:0;
+    if(!point.pin&&!goal)return [];
+    const stiffness=point.pin>0?`${n(point.pin)}*${control(point.owner,'pin')}`:`${n(goal)}*${control(point.owner,'goal')}`;
+    return [A('t.goal',stiffness),xyz.map(a=>A(p(i,a),`${p(i,a)}+(${stepTarget(point,i,a)}-${p(i,a)})*(t.goal>=1?1:1-math.exp(-t.goal*v.dh${point.owner}*12))`))];
   });
   const contacts=points.map((point,i)=>{
     const owner=owners[point.owner],cloth=owner.config.cloth.enabled,c=owner.config.cloth;
-    if(point.pin>=1 || cloth&&!c.collisions.enabled)return [];
+    if(fixed(point) || cloth&&!c.collisions.enabled)return [];
     const radius=`${n(point.radius)}*${ownerScale(point.owner)}`;
-    return [
-      ...(cloth&&!c.collisions.objectCollisions?[]:scene.colliders.map((collider,j)=>[
-        If(`!v.dfh${boneIndex.get(collider.bone)}`,[
-          xyz.map(a=>A(`t.d${a}`,`${p(i,a)}-v.dct${j}${a}`)),
-          xyz.map((a,k)=>A(`t.local${a}`,xyz.map((b,l)=>`t.d${b}*v.dcr${j}${l}${k}`).join('+'))),
-          ...(collider.kind==='sphere'||collider.kind==='capsule'?[
-            A('t.localy',collider.kind==='sphere'?'t.localy':`t.localy-math.clamp(t.localy,-math.max(0,v.dch${j}y-v.dch${j}x),math.max(0,v.dch${j}y-v.dch${j}x))`),
-            A('t.distance',`math.sqrt(${dot('t.local','t.local')})`),
-            A('t.depth',`v.dch${j}x+${radius}-t.distance`),
-            xyz.map((a,k)=>A(`t.normal${a}`,`t.distance>0.000001?t.local${a}/t.distance:${k===0?1:0}`))
-          ]:[
-          xyz.map(a=>A(`t.pen${a}`,`v.dch${j}${a}+${radius}-math.abs(t.local${a})`)),
-            A('t.axis','t.penx<t.peny?(t.penx<t.penz?0:2):(t.peny<t.penz?1:2)'),
-            xyz.map((a,k)=>A(`t.normal${a}`,`t.axis==${k}?(t.local${a}<0?-1:1):0`)),
-            A('t.depth','t.axis==0?t.penx:t.axis==1?t.peny:t.penz')
-          ]),
-          If('t.depth>0',[
-            xyz.map((a,k)=>[
-              A(`t.n${a}`,xyz.map((b,l)=>`t.normal${b}*v.dcr${j}${k}${l}`).join('+')),
-              A(p(i,a),`${p(i,a)}+t.n${a}*t.depth`),
-              A(`v.dcontact${i}${a}`,`t.n${a}`)
-            ]),
-            A(`v.dfriction${i}`,collider.friction),A(`v.ddamping${i}`,collider.damping),A(`v.drestitution${i}`,0),
-            A(`v.dincoming${i}`,xyz.map(a=>`${velocity(i,a)}*v.dcontact${i}${a}`).join('+')),A(`v.dtouch${i}`,1)
-          ])
-        ])
-      ])),
+    const interactions=owner.config.interactions;
+    return If(`${n(invMass[i])}>0`,[
       // Same block-tag approximation used by the supplied physics samples.
       // It approximates solid blocks as unit boxes; it does not query voxel shapes.
       terrainProbe(i,radius),
@@ -276,27 +285,32 @@ export function deformableProgram(scene:DeformableScene) {
           A('t.axis','t.penx<t.peny?(t.penx<t.penz?0:2):(t.peny<t.penz?1:2)'),
           xyz.map((a,k)=>[
             A(`v.dcontact${i}${a}`,`t.axis==${k}?(t.local${a}<0?-1:1):0`),
-            A(p(i,a),`${p(i,a)}+v.dcontact${i}${a}*t.pen${a}`)
+            A(p(i,a),`${p(i,a)}+v.dcontact${i}${a}*${interactions.maxCorrection?`math.min(t.pen${a},${interactions.maxCorrection}*${ownerScale(point.owner)})`:`t.pen${a}`}`)
           ]),
           A(`v.dfriction${i}`,Math.sqrt((cloth?c.collisions.friction:owner.config.softBody.friction)*document.world.virtualGround.friction)),
           A(`v.ddamping${i}`,0),A(`v.drestitution${i}`,document.world.virtualGround.bounciness),
           A(`v.dincoming${i}`,xyz.map(a=>`${velocity(i,a)}*v.dcontact${i}${a}`).join('+')),A(`v.dtouch${i}`,1)
         ])
       ])
-    ];
+    ]);
   });
   const iterations=Math.max(...owners.map(o=>o.iterations));
-  const solve=owners.map((owner,i)=>If(`v.diteration<${owner.iterations}&&v.dh${i}>0`,[
+  const objects=pointCollisionProgram(scene,boneIndex,invMass);
+  const surfaces=surfaceCollisionProgram(scene,boneIndex,invMass);
+  const solve=ownerOrder.map(i=>[attachedAnchors(i),attachPins(i),If(`v.diteration<${owners[i].iterations}&&v.dh${i}>0`,[
     links.filter(l=>l.owner===i).map(linkConstraint),tets.filter(t=>t.owner===i).map(volumeConstraint),
     points.map((point,j)=>point.owner===i?goals[j]:[]),
-    points.map((point,j)=>point.owner===i?contacts[j]:[])
-  ]));
+    objects[i],
+    points.map((point,j)=>point.owner===i?contacts[j]:[]),
+    surfaces[i]
+  ])]);
   const velocities=points.map((point,i)=>{
-    if(point.pin>=1)return [];
-    const h=`v.dh${point.owner}`,s=owners[point.owner].config.softBody,goalDamp=s.enabled&&s.useGoal?s.goalDamping*12:0;
-    return If(`${h}>0`,[
+    if(fixed(point))return [];
+    const h=`v.dh${point.owner}`,s=owners[point.owner].config.softBody,
+      goalDamp=s.enabled&&s.useGoal?s.goalDamping*12*point.goal*point.damping:0;
+    return If(`${h}>0&&${n(invMass[i])}>0`,[
       xyz.map(a=>A(velocity(i,a),`(${p(i,a)}-v.dq${i}${a})/${h}`)),
-      goalDamp?xyz.map(a=>A(velocity(i,a),`math.lerp((${anchor(i,a)}-${oldAnchor(i,a)})/math.max(v.dsteps*${h},0.000001),${velocity(i,a)},math.exp(-${n(goalDamp)}*${h}))`)):[],
+      goalDamp?xyz.map(a=>A(velocity(i,a),`math.lerp((${anchor(i,a)}-${oldAnchor(i,a)})/math.max(v.dsteps*${h},0.000001),${velocity(i,a)},math.exp(-${n(goalDamp)}*${control(point.owner,'damping')}*${h}))`)):[],
       If(`v.dtouch${i}`,[
         A('t.vn',xyz.map(a=>`${velocity(i,a)}*v.dcontact${i}${a}`).join('+')),
         A('t.bounce',`math.max(0,-v.dincoming${i})*v.drestitution${i}`),
@@ -310,33 +324,44 @@ export function deformableProgram(scene:DeformableScene) {
       xyz.map(k=>A(`t.d${k}`,`${p(b,k)}-${p(a,k)}`)),normalize('t.d'),
       A('t.coefficient',l.damping===l.compressionDamping?l.damping:`t.norm>${n(l.length)}*${ownerScale(l.owner)}?${n(l.damping)}:${n(l.compressionDamping)}`),
       A('t.speed',xyz.map(k=>`(${velocity(b,k)}-${velocity(a,k)})*t.d${k}`).join('+')),
-      A('t.damp',`t.speed*(1-math.exp(-t.coefficient*v.dh${l.owner}))/${n(wa+wb)}`),
+      A('t.damp',`t.speed*(1-math.exp(-t.coefficient*${control(l.owner,'damping')}*v.dh${l.owner}))/math.max(${n(wa)}+${n(wb)},0.000001)`),
       xyz.map(k=>[wa?A(velocity(a,k),`${velocity(a,k)}+t.d${k}*t.damp*${n(wa)}`):[],
         wb?A(velocity(b,k),`${velocity(b,k)}-t.d${k}*t.damp*${n(wb)}`):[]])
     ];
   });
-  const integrateStage=flat([points.map((_,i)=>A(`v.dtouch${i}`,0)),integrate,A('v.diteration',0)]);
+  const integrateStage=flat([points.map((point,i)=>point.passive?[]:A(`v.dtouch${i}`,0)),
+    ownerOrder.map(owner=>[attachedAnchors(owner),points.map((point,i)=>point.owner===owner?integrate[i]:[])]),
+    A('v.diteration',0)]);
   const solveStage=flat([solve,A('v.diteration','v.diteration+1')]);
-  const endStage=flat([selfCollisionProgram(scene,boneIndex),velocities,dampLinks,
+  const endStage=flat([selfCollisionProgram(scene,boneIndex,invMass),
+      ownerOrder.map(i=>[attachedAnchors(i),attachPins(i)]),velocities,dampLinks,
       A('t.motion',0),
-      points.map((point,i)=>point.pin>=1?[]:xyz.map(a=>A('t.motion',`math.max(t.motion,math.abs(${p(i,a)}-v.dq${i}${a}))`))),
+      points.map((point,i)=>fixed(point)?[]:xyz.map(a=>A('t.motion',`math.max(t.motion,math.abs(${p(i,a)}-v.dq${i}${a}))`))),
       A('v.dquiet',`t.motion<0.00002&&v.dchanged<0.001?v.dquiet+${n(dt)}:0`),
-      If('v.dquiet>0.5',[A('v.dsleep',1),points.map((_,i)=>xyz.map(a=>A(velocity(i,a),0)))])
+      If('v.dquiet>0.5',[A('v.dsleep',1),points.map((point,i)=>point.passive?[]:xyz.map(a=>A(velocity(i,a),0)))])
   ]);
   const step=[
     If('!v.dsleep',[integrateStage,Loop(iterations,solveStage),endStage]),
     A('v.dstep','v.dstep+1')
   ];
+  const renderPoint=(point:Point,i:number)=>{
+    if(point.passive)return xyz.map(a=>A(`v.dr${i}${a}`,weighted(point,id=>`v.dr${id}${a}`)));
+    return [
+      // Ordinary hard pins use live bone targets, including high-FPS frames
+      // without a substep. Deformable targets are read in dependency order.
+      xyz.map(a=>A(`t.d${a}`,`((${hardPin(point)})?${anchor(i,a)}:${p(i,a)})-v.dorigin${a}`)),
+      A(`v.dr${i}x`,'v.dcy*t.dx+v.dsy*t.dz'),A(`v.dr${i}y`,'t.dy'),A(`v.dr${i}z`,'v.dsy*t.dx-v.dcy*t.dz'),
+      point.attachment?If(hardPin(point),xyz.map(a=>A(`v.dr${i}${a}`,weighted(point,id=>`v.dr${id}${a}`)))):[]
+    ];
+  };
   const finish=[
     // Convert world-space simulated points back into this actor's model frame.
-    points.map((point,i)=>[
-      // As in ClothPhysics' pinned cv(): render hard pins at the live target
-      // even when a high-FPS frame has not accumulated a physics substep.
-      xyz.map(a=>A(`t.d${a}`,`${point.pin>=1?anchor(i,a):p(i,a)}-v.dorigin${a}`)),
-      A(`v.dr${i}x`,'v.dcy*t.dx+v.dsy*t.dz'),A(`v.dr${i}y`,'t.dy'),A(`v.dr${i}z`,'v.dsy*t.dx-v.dcy*t.dz')
+    ownerOrder.map(owner=>[
+      points.map((point,i)=>point.owner===owner&&!point.passive?renderPoint(point,i):[]),
+      points.map((point,i)=>point.owner===owner&&point.passive?renderPoint(point,i):[])
     ]),
     tiles.map((tile,i)=>fitTile(tile,i)),
-    If('v.dsteps>0',points.map((_,i)=>xyz.map(a=>A(oldAnchor(i,a),anchor(i,a)))))
+    If('v.dsteps>0',points.map((point,i)=>point.passive?[]:xyz.map(a=>A(oldAnchor(i,a),anchor(i,a)))))
   ];
   const nodes=flat([capture,Loop(6,[If('v.dstep<v.dsteps',step)]),finish]);
   const written=new Set<string>();
@@ -441,7 +466,9 @@ export function simulateDeformableScene(scene:DeformableScene,poses:Record<strin
     position:(axis:number)=>axis===1?groundOffset:0,
     bone_orientation_trs:(name:string)=>byName.get(name.toLowerCase()),
     relative_block_has_any_tag:(x:number,y:number,z:number,...tags:string[])=>Number(!tags.some(t=>t==='water'||t==='lava')&&isTerrainBlockSolid(ground,x,y,z,groundOffset,q.position(0),q.position(2)))};
-  const scope={v:{} as Record<string,any>,t:{},q,c:{},math:{...testMath,exp:Math.exp}};
+  let seed=12345;
+  const scope={v:{} as Record<string,any>,t:{},q,c:{},math:{...testMath,exp:Math.exp,
+    random:(a:number,b:number)=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return a+(b-a)*seed/4294967296;}}};
   const initialize=compile(program.initialize),executors=new Map<any,any>();
   const steps=program.frameChunks.map((nodes:any)=>{
     if(!executors.has(nodes))executors.set(nodes,compile(nodes));
@@ -455,7 +482,10 @@ export function simulateDeformableScene(scene:DeformableScene,poses:Record<strin
   compile.prepare(scope);
   const step=(dt:number)=>{q.delta_time=dt;q.life_time+=dt;for(const run of steps){compile.resetTemps(scope);run(scope);}};
   initialize(scope);step(0);if(scene.rigid)step(0);
-  return {scope,step,setPoses:(poses:Record<string,any>)=>{byName.clear();for(const [name,pose]of Object.entries(poses))byName.set(name.toLowerCase(),pose);},
+  return {scope,step,
+    snapshot:():SimulationSnapshot=>({variables:structuredClone({...scope.v}),time:q.life_time,seed}),
+    restore:(saved:SimulationSnapshot)=>{for(const key of Object.keys(scope.v))scope.v[key]=structuredClone(saved.variables[key]);q.life_time=saved.time;q.delta_time=0;seed=saved.seed??12345;compile.resetTemps(scope);},
+    setPoses:(poses:Record<string,any>)=>{byName.clear();for(const [name,pose]of Object.entries(poses))byName.set(name.toLowerCase(),pose);},
     transforms:()=>channelPrograms.map(c=>{
       const result:any={bone:c.bone,position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]};
       for(const channel of ['position','rotation','scale'])if(c[channel])result[channel]=c[channel].map((run:any)=>{compile.resetTemps(scope);run(scope);return scope.v.dvalue;});

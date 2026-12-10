@@ -11,21 +11,32 @@ const boundedLoop=(count:number,body:any[])=>count<=1024?Loop(count,body):[
  * applied only to penetrating particle pairs. A persistent pair cursor bounds
  * work without generating O(n²) Molang. Each group is a separate collision set.
  */
-export function selfCollisionProgram(scene:DeformableScene,boneIndex:Map<string,number>) {
+export function selfCollisionProgram(scene:DeformableScene,boneIndex:Map<string,number>,inverseMass?:Array<string|number>) {
   const xyz=axes as string[];
   return scene.owners.flatMap((owner,ownerIndex)=>{
     const cloth=owner.config.cloth.enabled,c=owner.config.cloth.collisions,s=owner.config.softBody;
     if(!(cloth?c.enabled&&c.selfCollisions:s.useSelfCollision))return [];
-    const ids=scene.points.flatMap((p,i)=>p.owner===ownerIndex?[i]:[]);
+    const ids=scene.points.flatMap((p,i)=>p.owner===ownerIndex&&!p.passive?[i]:[]);
     if(ids.length<2)return [];
     const count=ids.length,budget=Math.min(count*(count-1)/2,cloth?c.selfBudget:s.selfCollisionBudget);
     const cursor=`v.dself${ownerIndex}`,scale=`v.dfs${boneIndex.get(owner.bone)}`;
     const radius=ids.map(i=>{
-      const edges=scene.links.filter(l=>l.a===i||l.b===i).map(l=>l.length);
+      const edges=scene.links.filter(l=>(l.a===i||l.b===i)&&l.length>0).map(l=>l.length);
       const spacing=edges.length?Math.min(...edges):1;
       return cloth?Math.min(c.selfDistanceMin*16,spacing*.45):Math.min(.49,s.ballSize)*spacing;
     });
-    const mass=ids.map(i=>scene.points[i].pin>=1?0:1/scene.points[i].mass);
+    const mass=ids.map(i=>inverseMass?.[i]??(scene.points[i].pin>=1?0:1/scene.points[i].mass));
+    // Sixteen-bit masks are exactly representable by Molang floats. Constant
+    // zero blocks collapse in choose(); no per-pair constraint code is emitted.
+    const blocks=Math.ceil(count/16),local=new Map(ids.map((id,i)=>[id,i]));
+    const masks=Array.from({length:count},()=>Array(blocks).fill(0));
+    if(owner.config.interactions.excludeLinked)for(const link of scene.links){
+      const a=local.get(link.a),b=local.get(link.b);if(a===undefined||b===undefined)continue;
+      masks[a][Math.floor(b/16)]|=1<<(b%16);masks[b][Math.floor(a/16)]|=1<<(a%16);
+    }
+    const excluded=owner.config.interactions.excludeLinked
+      ?`math.mod(math.floor((${choose(`${cursor}a`,masks.map(row=>choose('math.floor('+cursor+'b/16)',row)))})/math.pow(2,math.mod(${cursor}b,16))),2)`
+      :'0';
     const pick=(side:string,values:any[])=>choose(`${cursor}${side}`,values);
     const load=(side:string)=>[
       xyz.map(a=>[
@@ -43,14 +54,16 @@ export function selfCollisionProgram(scene:DeformableScene,boneIndex:Map<string,
         xyz.map(a=>A(`t.selfd${a}`,`t.selfb${a}-t.selfa${a}`)),
         A('t.selfdistance',`math.sqrt(${dot('t.selfd','t.selfd')})`),
         A('t.selfradius','t.selfaradius+t.selfbradius'),
-        If('t.selfmass>0&&t.selfdistance<t.selfradius',[
+        If(`t.selfmass>0&&t.selfdistance<t.selfradius&&!(${excluded})`,[
           If('t.selfdistance<0.000001',[
             xyz.map(a=>A(`t.selfd${a}`,`t.selfbrest${a}-t.selfarest${a}`)),
             A('t.selfnorm',`math.sqrt(${dot('t.selfd','t.selfd')})`),
             If('t.selfnorm<0.000001',[A('t.selfdx',1),A('t.selfdy',0),A('t.selfdz',0),A('t.selfnorm',1)])
           ],A('t.selfnorm','t.selfdistance')),
           xyz.map(a=>A(`t.selfn${a}`,`t.selfd${a}/t.selfnorm`)),
-          A('t.selfdepth',`(t.selfradius-t.selfdistance)*${cloth?1:s.ballStiff}`),
+          A('t.selfdepth',owner.config.interactions.maxCorrection
+            ?`math.min((t.selfradius-t.selfdistance)*${cloth?1:s.ballStiff},${owner.config.interactions.maxCorrection}*${scale})`
+            :`(t.selfradius-t.selfdistance)*${cloth?1:s.ballStiff}`),
           xyz.map(a=>A(`t.selfslide${a}`,`(t.selfb${a}-t.selfbold${a})-(t.selfa${a}-t.selfaold${a})`)),
           A('t.selfnormal',dot('t.selfslide','t.selfn')),
           xyz.map(a=>A(`t.selfslide${a}`,`t.selfslide${a}-t.selfn${a}*t.selfnormal`)),

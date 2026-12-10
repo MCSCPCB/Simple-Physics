@@ -73,7 +73,9 @@ export function createDefaultRigidBodyConfig(): RigidBodyConfig {
     startDeactivated: false,
     deactivateLinearVelocity: 0.4,
     deactivateAngularVelocity: 0.5,
-    collisionCollections: [1]
+    collisionCollections: [1],
+    fieldWeights: createDefaultFieldWeights(),
+    compoundShapes: []
   };
 }
 
@@ -133,6 +135,7 @@ export function createDefaultSoftBodyConfig(): SoftBodyConfig {
   return {
     enabled: false,
     preset: 'jelly',
+    pinZoneIds: [],
     subdivisions: 2,
     volumeStiffness: 1,
     friction: 0.5,
@@ -188,7 +191,11 @@ export function createDefaultGroupPhysics(groupUuid: string): GroupPhysicsData {
     rigidBody: createDefaultRigidBodyConfig(),
     cloth: createDefaultClothConfig(),
     softBody: createDefaultSoftBodyConfig(),
-    collision: createDefaultCollisionConfig()
+    collision: createDefaultCollisionConfig(),
+    interactions: { collisionCollections: [1], excludeGroups: [], filterFields: false, fieldIds: [],
+      maxCorrection: 0, excludeLinked: false },
+    seams: [],
+    referencePoints: []
   };
 }
 
@@ -236,7 +243,8 @@ export function createDefaultProjectDocument(): PhysicsProjectDocument {
     schemaVersion: PHYSICS_SCHEMA_VERSION,
     world: createDefaultPhysicsWorld(),
     groups: {},
-    virtualObjects: []
+    virtualObjects: [],
+    tracks: []
   };
 }
 
@@ -274,7 +282,11 @@ export function createForceFieldObject(
     useMaxDistance: false,
     maxDistance: 64.0,
     turbulenceSize: 1.0,
-    vortexInflow: 0.0
+    vortexInflow: 0.0,
+    quadraticDrag: 0,
+    coneAngle: 45,
+    useAxialDistance: false,
+    axialDistance: 64
   };
 }
 
@@ -353,7 +365,11 @@ export function createPinZoneObject(
     radius: 4,
     weight: 1.0,
     falloff: 1.0,
-    followGroupUuid
+    followGroupUuid,
+    followMode: 'bone',
+    channel: 'pin',
+    value: 1,
+    pointKeys: []
   };
 }
 

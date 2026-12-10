@@ -3,6 +3,7 @@ import type {
   PreviewDisplayOptions,
   PreviewPlaybackState
 } from '../types/physics';
+import type { BakeOptions, BakedAnimation } from '../runtime/bake';
 
 /**
  * 物理预览挂载目标
@@ -34,8 +35,8 @@ export interface PreviewMountContext {
 export interface IPhysicsPreviewHook {
   /** 唯一的模拟推进入口：固定时间步，播放与单步共用。 */
   onAdvance(dt: number): void;
-  /** 改变动画输入时间并重绘，保留正在运行或暂停的物理状态。 */
-  onSeek(time: number): void;
+  /** Restore/recompute a fixed-step simulation state at the chosen time. */
+  onSeek(time: number): void | Promise<void>;
   /** 独立预览窗口打开或物理模式激活时触发 */
   onMount(ctx: PreviewMountContext): void;
   /** 独立预览窗口关闭或退出物理模式时触发 */
@@ -54,6 +55,9 @@ export interface IPhysicsPreviewHook {
   onDocumentUpdated(document: PhysicsProjectDocument): void;
   /** Selection only redraws editing helpers, preserving the running solver. */
   onSelectionChange?(): void;
+  bake?(options:BakeOptions):Promise<BakedAnimation>;
+  captureCurrentPose?():BakedAnimation;
+  referencePoints?(groupUuid:string):Array<{key:string;position:[number,number,number]}>;
 }
 
 /**

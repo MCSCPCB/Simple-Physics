@@ -8,6 +8,11 @@ numerical implementation and reference can be compared.
 
 Local changes:
 
+- `rig.js` and `core/model.mjs` accept signed source cube dimensions for
+  collision generation and mass estimates. Centers retain the authored endpoint
+  order; physical extents use `abs(size + 2 * inflate)`, matching Blockbench's
+  cube geometry construction. Floating zero-thickness sheets remain excluded.
+
 - Translation imports point to this directory's `lang/`.
 - `core/api-contract.mjs` contains the reference API constants and part-name
   hash. Imports use this module instead of the behavior-pack source tree.

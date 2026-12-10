@@ -67,7 +67,7 @@ export function normalizeModel(config,resources,client) {
       const material={...defaults,...input};
       for(const k of ["friction","density"])number(material[k],`${id}.${k}`,k==="density"?0.000001:0,1e9);
       for(const k of ["restitution","linearDamping","angularDamping"])number(material[k],`${id}.${k}`,0,k==="restitution"?1:0.999999);
-      const rawShapes=input.shapes??(bone.cubes??[]).filter(c=>c.size.every(n=>n+2*(c.inflate??0)>0)).map(c=>({type:"box",center:add(c.origin,scale(c.size,0.5)),size:c.size.map(n=>n+2*(c.inflate??0)),rotation:c.rotation,pivot:c.pivot}));
+      const rawShapes=input.shapes??(bone.cubes??[]).filter(c=>c.size.every(n=>Math.abs(n+2*(c.inflate??0))>1e-9)).map(c=>({type:"box",center:add(c.origin,scale(c.size,0.5)),size:c.size.map(n=>Math.abs(n+2*(c.inflate??0))),rotation:c.rotation,pivot:c.pivot}));
       if(!rawShapes.length)fail("empty_shapes",[id]);
       const boxes=rawShapes.map((s,j)=>{
         keys(s,["type","center","size","rotation","pivot"],`${id}.shapes[${j}]`);

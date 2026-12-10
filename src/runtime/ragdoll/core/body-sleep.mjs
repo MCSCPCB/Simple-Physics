@@ -1,7 +1,7 @@
 import {A,If,axes,quat,dot,vector,copy} from './expression.mjs';
 
 export const sleepTicks=rig=>Math.max(1,Math.round(rig.simulation.sleep.seconds*rig.simulation.frequency));
-export const sleeping=(rig,i)=>rig.bodies[i].kinematic?'1':`v.body_sleep${i}>=${sleepTicks(rig)}`;
+export const sleeping=(rig,i)=>rig.bodies[i].kinematic?'1':`(${rig.bodies[i].driven?`${rig.bodies[i].driven}||`:''}v.body_sleep${i}>=${sleepTicks(rig)})`;
 export const wakeBodies=rig=>rig.bodies.flatMap((body,i)=>body.kinematic?[]:[A(`v.body_sleep${i}`,0)]);
 export const allSleeping=rig=>rig.bodies.flatMap((body,i)=>body.kinematic?[]:[`(${sleeping(rig,i)})`]).join('&&')||'1';
 const islands=rig=>{
@@ -19,7 +19,7 @@ export function sleepFrame(rig){
 }
 export function sleepStep(rig){
   const moving=i=>`(${dot(`v.b${i}v`,`v.b${i}v`)})>0.00000001||(${dot(`v.b${i}w`,`v.b${i}w`)})>0.00000001`;
-  const movingKinematic=rig.bodies.flatMap((body,i)=>body.kinematic?[`(${moving(i)})`]:[]).join('||')||'0';
+  const movingKinematic=rig.bodies.flatMap((body,i)=>body.kinematic||body.driven?[`(${body.driven??1})&&(${moving(i)})`]:[]).join('||')||'0';
   return [
     rig.bodies.map((body,i)=>body.kinematic?[]:If(
       `(${dot(`v.b${i}v`,`v.b${i}v`)})>0.00000001||(${dot(`v.b${i}w`,`v.b${i}w`)})>0.00000001`,
@@ -44,14 +44,15 @@ export function sleepFinish(rig){
     if(body.kinematic)return [];
     const b=`v.b${i}`,config=body.sleepSettings;
     const motion=axes.map(k=>`(${b}${k}-${b}prev${k})*(${b}${k}-${b}prev${k})`).join('+');
-    return If(`v.body_sleep${i}<${ticks}`,[
+    const update=If(`v.body_sleep${i}<${ticks}`,[
       A(`v.body_sleep${i}`,config.enabled
         ?`!v.recovery_hold&&(v.body_support${i}||v.gravity_pixels==0)&&(${dot(b+'v',b+'v')})<=${config.linear**2}&&(${motion})<=${(config.linear/rig.simulation.frequency)**2}&&(${dot(b+'w',b+'w')})<=${config.angular**2}?v.body_sleep${i}+1:0`:0)
     ]);
+    return body.driven?If(body.driven,A(`v.body_sleep${i}`,ticks),update):update;
   }),islands(rig).map(group=>[
     A('t.island_sleep',group.map(i=>`v.body_sleep${i}`).reduce((a,b)=>`math.min(${a},${b})`)),
     group.map(i=>A(`v.body_sleep${i}`,'t.island_sleep'))
-  ]),rig.bodies.map((body,i)=>body.kinematic?[]:If(sleeping(rig,i),[
+  ]),rig.bodies.map((body,i)=>body.kinematic?[]:If(`${body.driven?`!(${body.driven})&&`:''}(${sleeping(rig,i)})`,[
     vector(`v.b${i}v`,[0,0,0]),vector(`v.b${i}w`,[0,0,0]),copy(`v.b${i}prev`,`v.b${i}`,keys)
   ])),A('v.sleep',`(${allSleeping(rig)})?${ticks}:0`)];
 }

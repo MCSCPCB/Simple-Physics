@@ -139,6 +139,32 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
   padding: 0 5px;
 }
 
+.sp_inherited_bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 8px;
+  border-left: 2px solid var(--color-accent);
+  background-color: var(--color-back);
+  color: var(--color-subtle_text);
+  font-size: 12px;
+}
+
+.sp_inherited_bar strong {
+  color: var(--color-light);
+  font-weight: 500;
+}
+
+.sp_inherited_bar button {
+  height: 22px;
+  line-height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
 /* 滑条 + 数值并排（复用 Blockbench 原生 input[type=range] 与 .dark_bordered） */
 .sp_range_row {
   display: flex;

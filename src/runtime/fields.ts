@@ -1,4 +1,5 @@
-import type { FieldWeights, ForceFieldObject, PhysicsProjectDocument } from '../types/physics';
+import type { FieldWeights, ForceFieldObject, PhysicsProjectDocument, GroupPhysicsData } from '../types/physics';
+import { parameter, hasParameter } from './parameters';
 import { A, If, axes, dot, axisRotation, multiply, rotate as rotateExpression, vector } from './ragdoll/core/expression.mjs';
 import { modelRotation, rotate } from './ragdoll/core/math.mjs';
 import type { Geometry } from './rigid';
@@ -13,12 +14,16 @@ export const activeFields=(document:PhysicsProjectDocument)=>document.virtualObj
  */
 export function sampleFields(
   fields:ForceFieldObject[], framePrefix:string, position:string[], mass:number,
-  weights?:FieldWeights, time='q.life_time', out='t.field', coordinateScale='1'
+  weights?:FieldWeights, time='q.life_time', out='t.field', coordinateScale='1',
+  velocity:string[]=['0','0','0'], interactions?:GroupPhysicsData['interactions'],document?:PhysicsProjectDocument
 ) {
   const nodes:any[]=[...xyz.map(a=>A(`${out}a${a}`,0)),A(`${out}drag`,0)];
   fields.forEach((field,f)=>{
     const weight=weights?weights.all*weights[field.fieldType]:1;
-    if(!weight||!field.strength&&!(field.fieldType==='vortex'&&field.vortexInflow))return;
+    if(interactions?.filterFields&&!interactions.fieldIds.includes(field.id))return;
+    const strength=document?parameter(document,field.id,'field_strength',field.strength):String(field.strength);
+    if(!weight||!field.strength&&!field.quadraticDrag&&!(field.fieldType==='wind'&&field.flow)&&!(field.fieldType==='vortex'&&field.vortexInflow)&&
+      !(document&&hasParameter(document,field.id,'field_strength')))return;
     const frame=`${framePrefix}${f}`,d=`${out}d`,r=`${out}r`;
     nodes.push(
       xyz.map((a,k)=>A(`${d}${a}`,`((${position[k]})-${frame}p${a})/(${coordinateScale})`)),
@@ -36,27 +41,33 @@ export function sampleFields(
         :`math.pow(math.max(1,(${metric})-${minimum}),-${field.falloffPower})`
       :'1';
     if(field.useMaxDistance)influence=`((${metric})>${field.maxDistance}?0:(${influence}))`;
-    if(field.falloffType==='cone')influence=`(${out}axial>=0&&${out}radius<=${out}axial?(${influence}):0)`;
+    if(field.falloffType==='cone')influence=`(${out}axial>=0&&${out}radius<=${out}axial*${Math.tan(field.coneAngle*Math.PI/180)}?(${influence}):0)`;
+    if(field.useAxialDistance)influence=`(math.abs(${out}axial)<=${field.axialDistance}?(${influence}):0)`;
     nodes.push(A(`${out}influence`,`${weight}*(${influence})`));
     let acceleration:string[];
     if(field.fieldType==='drag'){
-      nodes.push(A(`${out}drag`,`${out}drag+${Math.max(0,field.strength)}*${out}influence`));
+      const quadratic=field.quadraticDrag?`+${field.quadraticDrag}*math.sqrt(${velocity.map(v=>`(${v})*(${v})`).join('+')})`:'';
+      nodes.push(A(`${out}drag`,`${out}drag+(math.max(0,${strength})${quadratic})*${out}influence`));
       return;
     }else if(field.fieldType==='wind'){
       // Coherent sinusoidal gusts use the same degree-based Molang operations
       // as ClothPhysics.wind(); seed/size are deterministic authoring controls.
       const gust=field.noiseAmount?`${field.noiseAmount}*math.sin((${d}x*12.9898+${d}y*78.233+${d}z*37.719+${field.seed})*17+(${time})*97)`:'0';
-      nodes.push(A(`${out}strength`,`${field.strength}*(${field.flow}+${gust})*${out}influence`));
+      // Flow is a velocity relaxation rate. Together with implicit drag this
+      // approaches the requested air speed without reversing at large rates.
+      const flow=field.flow;
+      nodes.push(A(`${out}strength`,`${strength}*(1+${gust})*${flow||1}*${out}influence`));
+      if(flow)nodes.push(A(`${out}drag`,`${out}drag+${flow}*${out}influence`));
       acceleration=xyz.map(a=>`${frame}a${a}*${out}strength`);
     }else if(field.fieldType==='force'){
       const direction=field.shape==='plane'?xyz.map(a=>`${frame}a${a}`):
         field.shape==='line'?xyz.map(a=>`${r}${a}/math.max(${out}radius,0.000001)`):
         xyz.map(a=>`${d}${a}/math.max(${out}distance,0.000001)`);
-      acceleration=direction.map(a=>`(${a})*${field.strength/mass}*${out}influence`);
+      acceleration=direction.map(a=>`(${a})*(${strength})/${mass}*${out}influence`);
     }else if(field.fieldType==='vortex'){
-      acceleration=xyz.map((a,k)=>`((${frame}a${xyz[(k+1)%3]}*${r}${xyz[(k+2)%3]}-${frame}a${xyz[(k+2)%3]}*${r}${xyz[(k+1)%3]})*${field.strength}-${r}${a}*${field.vortexInflow})/math.max(${out}radius,0.000001)*${out}influence`);
+      acceleration=xyz.map((a,k)=>`((${frame}a${xyz[(k+1)%3]}*${r}${xyz[(k+2)%3]}-${frame}a${xyz[(k+2)%3]}*${r}${xyz[(k+1)%3]})*(${strength})-${r}${a}*${field.vortexInflow})/math.max(${out}radius,0.000001)*${out}influence`);
     }else if(field.fieldType==='turbulence'){
-      acceleration=xyz.map((a,k)=>`math.sin(((${d}x*${17.1+k*31.7}+${d}y*${41.3+k*13.9}+${d}z*${29.7+k*23.1})/${field.turbulenceSize}+${field.seed}*19.1)*11+(${time})*${31+k*17})*${field.strength}*${out}influence`);
+      acceleration=xyz.map((a,k)=>`math.sin(((${d}x*${17.1+k*31.7}+${d}y*${41.3+k*13.9}+${d}z*${29.7+k*23.1})/${field.turbulenceSize}+${field.seed}*19.1)*11+(${time})*${31+k*17})*(${strength})*${out}influence`);
     }else return;
     nodes.push(xyz.map((a,k)=>A(`${out}a${a}`,`${out}a${a}+(${acceleration[k]})`)));
   });
@@ -65,6 +76,9 @@ export function sampleFields(
 
 export function validateFields(document:PhysicsProjectDocument,names:Map<string,string>,errors:string[]) {
   const fields=document.virtualObjects.filter((v):v is ForceFieldObject=>v.enabled&&v.kind==='force_field');
+  for(const group of Object.values(document.groups))if(group.interactions.filterFields)
+    for(const id of group.interactions.fieldIds)if(!document.virtualObjects.some(v=>v.kind==='force_field'&&v.id===id))
+      errors.push(`${names.get(group.groupUuid)}：所选力场不存在。`);
   if(fields.length>8)errors.push('同一模型最多支持 8 个持续力场。');
   for(const field of fields){
     if(!['wind','force','vortex','turbulence','drag'].includes(field.fieldType))errors.push(`${field.name}：磁力和谐振场尚未接通。`);
@@ -137,14 +151,19 @@ export function rigidFieldProgram(document:PhysicsProjectDocument,names:Map<stri
   const dt=1/rig.simulation.frequency;
   const step=rig.bodies.map((body:any,i:number)=>{
     if(body.kinematic)return [];
-    const force=sampleFields(fields,'v.rfield',xyz.map(a=>`v.b${i}${a}*16`),body.mass,undefined,'q.life_time','t.field','v.frame_to_world*16');
-    return [force.nodes,
+    const group=Object.values(document.groups).find(g=>names.get(g.groupUuid)===body.bone)!;
+    const force=sampleFields(fields,'v.rfield',xyz.map(a=>`v.b${i}${a}*16`),body.mass,group.rigidBody.fieldWeights,
+      'q.life_time','t.field','v.frame_to_world*16',xyz.map(a=>`v.b${i}v${a}`),group.interactions,document);
+    const nodes=[force.nodes,
       If(xyz.map((a,k)=>`math.abs(${force.acceleration[k]}-v.rlastforce${i}${a})>0.001`).join('||'),[
         A('v.sleep',0),A(`v.body_sleep${i}`,0),A('v.recovery_blocked',0),A('v.watch_valid',0)
       ]),
       xyz.map((a,k)=>A(`v.rlastforce${i}${a}`,force.acceleration[k])),
-      If(rig.simulation.sleep.individual?`v.body_sleep${i}<${sleepTicks}`:`v.sleep<${sleepTicks}`,xyz.map((a,k)=>A(`v.b${i}v${a}`,`(v.b${i}v${a}+${force.acceleration[k]}*${dt})*math.pow(2.718281828459045,-${force.drag}*${dt})`)))
+      A('t.field_decay',`math.pow(2.718281828459045,-${force.drag}*${dt})`),
+      A('t.field_dt',`${force.drag}>0.000001?(1-t.field_decay)/${force.drag}:${dt}`),
+      If(rig.simulation.sleep.individual?`v.body_sleep${i}<${sleepTicks}`:`v.sleep<${sleepTicks}`,xyz.map((a,k)=>A(`v.b${i}v${a}`,`v.b${i}v${a}*t.field_decay+${force.acceleration[k]}*t.field_dt`)))
     ];
+    return body.driven?If(`!(${body.driven})`,nodes):nodes;
   });
   return {frame:[],step:[frames,step]};
 }

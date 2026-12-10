@@ -13,7 +13,7 @@ export function kinematicProgram(rig:any) {
     const b=`v.b${i}`,target=`v.kin${i}`;
     const wakeSupported=rig.bodies.flatMap((other:any,j:number)=>other.kinematic?[]:
       [If(`v.touchkin${j}_${i}`,A(`v.body_sleep${j}`,0))]);
-    frame.push(
+    const frameNodes=[
       A('t.bone',`q.bone_orientation_trs('${body.bone.toLowerCase()}')`),
       axisRotation('t.kqx','x','-t.bone.r.x'),axisRotation('t.kqy','y','t.bone.r.y'),axisRotation('t.kqz','z','-t.bone.r.z'),
       multiply('t.kq','t.kqy','t.kqx'),multiply('t.kq','t.kqz','t.kq'),
@@ -30,8 +30,8 @@ export function kinematicProgram(rig:any) {
         copy(b,target,[...xyz,...qs.map(a=>'q'+a)]),
         vector(`${b}v`,[0,0,0]),vector(`${b}w`,[0,0,0])
       ])
-    );
-    step.push(
+    ];
+    const stepNodes=[
       A('t.kfraction','1/math.max(1,v.steps-v.kin_step)'),
       xyz.map(a=>[
         A(`${b}v${a}`,`(${target}${a}-${b}${a})*t.kfraction/${dt}`),
@@ -45,7 +45,9 @@ export function kinematicProgram(rig:any) {
       A('t.kangle',`2*math.atan2(t.ksine,math.max(0,t.kdeltaw))*0.017453292519943295/${dt}/math.max(t.ksine,0.000001)`),
       xyz.map(a=>A(`${b}w${a}`,`t.kdelta${a}*t.kangle`)),
       copy(`${b}q`,'t.knew',qs)
-    );
+    ];
+    frame.push(body.driven?If(body.driven,frameNodes):frameNodes);
+    step.push(body.driven?If(body.driven,stepNodes):stepNodes);
   });
   if(!step.length)return {frame:[],step:[]};
   step.push(A('v.kin_step','v.kin_step+1'));

@@ -5,6 +5,7 @@ export class SimulationClock {
   private accumulator = 0;
   get time(): number { return this.frame * this.step; }
   reset(): void { this.frame = 0; this.accumulator = 0; }
+  seek(time:number):void { this.frame=Math.max(0,Math.round(time/this.step));this.accumulator=0; }
   tick(advance: (dt: number, time: number) => void): void {
     // Commit the clock only if the simulation actually advanced.
     advance(this.step, (this.frame + 1) * this.step);

@@ -17,6 +17,8 @@ import { openPackageImportDialog, openPhysicsExportDialog } from './ui/package-d
 import { createPhysicsInspectorPanel } from './ui/physics-panel';
 import { closePhysicsPreviewDialog, openPhysicsPreviewDialog } from './ui/preview-dialog';
 import { attachNativeTimeline, pauseNativeTimeline, syncPlayButtonIcon, withNativeTimeline } from './ui/native-timeline';
+import { openBakeDialog, applyReferenceShape } from './ui/bake-actions';
+import { runAuthoringTool } from './ui/authoring-tools';
 import { PLUGIN_STYLES } from './ui/styles';
 import { createVirtualObjectsPanel } from './ui/virtual-objects-panel';
 import { createPhysicsWorldPanel } from './ui/world-panel';
@@ -126,7 +128,10 @@ function registerPluginRuntime(): void {
       transformerMode: 'hidden',
       onCanvasClick(data) {
         const event = data.event;
-        if ('clientX' in event && 'clientY' in event && 'button' in event) previewRuntime?.onViewportClick(event as MouseEvent);
+        const picked = data.cube ?? data.element;
+        if ('clientX' in event && 'clientY' in event && 'button' in event) {
+          previewRuntime?.onViewportClick(event as MouseEvent, picked);
+        }
       },
       onSelect() {
         detachObjectToolPointer();
@@ -406,6 +411,162 @@ function registerPluginRuntime(): void {
     })
   );
 
+  const actionBakeAnimation = track(
+    new Action('simple_physics_bake_animation', {
+      name: '烘焙为骨骼关键帧...',
+      icon: 'local_fire_department',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        openBakeDialog(false);
+      }
+    })
+  );
+
+  const actionBakePose = track(
+    new Action('simple_physics_bake_pose', {
+      name: '应用或导出当前姿态...',
+      icon: 'camera_alt',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        openBakeDialog(true);
+      }
+    })
+  );
+
+  const actionMaterials = track(
+    new Action('simple_physics_tool_materials', {
+      name: '完整材质与接触参数...',
+      icon: 'tune',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('materials'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionInteractions = track(
+    new Action('simple_physics_tool_interactions', {
+      name: '碰撞与力场筛选...',
+      icon: 'filter_alt',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('interactions'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionBatchMaterials = track(
+    new Action('simple_physics_tool_batch', {
+      name: '批量应用材质...',
+      icon: 'content_copy',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('batch'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionMaterialPresets = track(
+    new Action('simple_physics_tool_presets', {
+      name: '用户材质预设...',
+      icon: 'bookmark',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('presets'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionParameters = track(
+    new Action('simple_physics_tool_parameters', {
+      name: '物理参数动画...',
+      icon: 'timeline',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('parameters'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionDensity = track(
+    new Action('simple_physics_tool_density', {
+      name: '按密度估算质量...',
+      icon: 'fitness_center',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('density'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionWeights = track(
+    new Action('simple_physics_tool_weights', {
+      name: '网格点权重...',
+      icon: 'scatter_plot',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('weights'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionSeams = track(
+    new Action('simple_physics_tool_seams', {
+      name: '连接网格点...',
+      icon: 'linear_scale',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('seams'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionTopPins = track(
+    new Action('simple_physics_tool_top_pins', {
+      name: '上沿附着到父骨骼',
+      icon: 'vertical_align_top',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('top_pins'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionSetReference = track(
+    new Action('simple_physics_tool_reference', {
+      name: '将当前柔体形状设为参考',
+      icon: 'check',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { applyReferenceShape(); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
+  const actionClearReference = track(
+    new Action('simple_physics_tool_clear_reference', {
+      name: '恢复原参考形状',
+      icon: 'undo',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        try { runAuthoringTool('clear_reference'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
+      }
+    })
+  );
+
   const physicsBarMenu = track(
     new BarMenu(
       'simple_physics_menu',
@@ -421,6 +582,31 @@ function registerPluginRuntime(): void {
         actionAddForceField,
         actionAddConstraint,
         actionAddPinZone,
+        '_',
+        {
+          name: '烘焙',
+          icon: 'local_fire_department',
+          children: [actionBakeAnimation, actionBakePose]
+        },
+        {
+          name: '高级工具',
+          icon: 'build',
+          children: [
+            actionMaterials,
+            actionInteractions,
+            actionParameters,
+            actionDensity,
+            '_',
+            actionWeights,
+            actionSeams,
+            actionTopPins,
+            actionSetReference,
+            actionClearReference,
+            '_',
+            actionBatchMaterials,
+            actionMaterialPresets
+          ]
+        },
         '_',
         actionImportPackage,
         actionExportPackage,

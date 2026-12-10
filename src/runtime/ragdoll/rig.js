@@ -52,7 +52,7 @@ export function boneFrames(geometry){
 }
 export const toWorld=(frame,p)=>add(frame.t,rotate(frame.q,p));
 export const toLocal=(frame,p)=>rotate(conjugate(frame.q),sub(p,frame.t));
-export const defaultShapes=bone=>(bone?.cubes??[]).filter(c=>c.size.every(n=>n+2*(c.inflate??0)>0)).map(c=>({type:'box',center:add(c.origin,scale(c.size,.5)),size:c.size.map(n=>n+2*(c.inflate??0)),rotation:c.rotation??[0,0,0],...(c.pivot?{pivot:c.pivot}:{})}));
+export const defaultShapes=bone=>(bone?.cubes??[]).filter(c=>c.size.every(n=>Math.abs(n+2*(c.inflate??0))>1e-9)).map(c=>({type:'box',center:add(c.origin,scale(c.size,.5)),size:c.size.map(n=>Math.abs(n+2*(c.inflate??0))),rotation:c.rotation??[0,0,0],...(c.pivot?{pivot:c.pivot}:{})}));
 export const shapePosition=box=>box.pivot?add(box.pivot,rotate(modelRotation(box.rotation??[0,0,0]),sub(box.center,box.pivot))):[...box.center];
 
 // Derived per-variant values shown by the editor; the config itself keeps automatic fields absent.
@@ -199,9 +199,9 @@ export function fitShape(geometry,frames,owners,bone,fallback){
     if((owner??fallback)!==bone)continue;
     const frame=frames.get(source.name);
     for(const cube of source.cubes??[]){
-      if(!cube.size.every(n=>n+2*(cube.inflate??0)>0))continue;
+      if(!cube.size.every(n=>Math.abs(n+2*(cube.inflate??0))>1e-9))continue;
       const center=add(cube.origin,scale(cube.size,.5)),pivot=cube.pivot??center,q=modelRotation(cube.rotation??[0,0,0]);
-      const volume=cube.size.reduce((n,size)=>n*Math.max(0,size+2*(cube.inflate??0)),1);
+      const volume=cube.size.reduce((n,size)=>n*Math.abs(size+2*(cube.inflate??0)),1);
       if(volume>largestVolume){largestVolume=volume;dominant=multiply(conjugate(dest.q),multiply(frame.q,q));}
       for(let mask=0;mask<8;mask++){const corner=center.map((n,i)=>n+((mask>>i&1)?1:-1)*(cube.size[i]/2+(cube.inflate??0)));points.push(toLocal(dest,toWorld(frame,add(pivot,rotate(q,sub(corner,pivot))))));}
     }

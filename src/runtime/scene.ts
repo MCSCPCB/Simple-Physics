@@ -4,7 +4,8 @@ import { compileDeformableScene } from './deformable';
 import type { PhysicsProjectDocument } from '../types/physics';
 import type { BoneBinding } from '../state/document';
 import { normalizeDocument } from '../state/document';
-import { rigidCollisionShapes } from './collision-shapes';
+import { rigidCollisionShapes, physicsBoneOwners } from './collision-shapes';
+import { validateColliderBudget } from './surface-collision';
 import type { Vec3 } from '../types/physics';
 
 export type PhysicsScene = RigidScene | DeformableScene;
@@ -18,14 +19,19 @@ export function createPhysicsScene(document:PhysicsProjectDocument,geometry:Geom
   const rigidDocument=normalizeDocument(document),deformDocument=normalizeDocument(document);
   for(const g of Object.values(rigidDocument.groups)){g.cloth.enabled=false;g.softBody.enabled=false;g.collision.enabled=false;}
   rigidDocument.virtualObjects=rigidDocument.virtualObjects.filter(v=>v.kind!=='pin_zone');
+  rigidDocument.tracks=rigidDocument.tracks.filter(t=>t.property==='field_strength'||rigidDocument.groups[t.target]?.rigidBody.enabled);
   for(const g of Object.values(deformDocument.groups))g.rigidBody.enabled=false;
   deformDocument.virtualObjects=deformDocument.virtualObjects.filter(v=>v.kind!=='constraint');
+  deformDocument.tracks=deformDocument.tracks.filter(t=>t.property==='field_strength'||!deformDocument.groups[t.target]?.rigidBody.enabled);
   const names=new Map(bindings.map(b=>[b.uuid,b.name]));
-  const flexibleBones=new Set(flexible.map(g=>names.get(g.groupUuid)));
+  const ownership=physicsBoneOwners(document,geometry,bindings);
   const rigidGeometry=structuredClone(geometry);
-  for(const bone of rigidGeometry.bones)if(flexibleBones.has(bone.name))bone.cubes=[];
+  for(const bone of rigidGeometry.bones){
+    const owner=ownership.get(bone.name);
+    if(owner&&!owner.rigidBody.enabled)bone.cubes=[];
+  }
   const rigid=createRigidScene(rigidDocument,rigidGeometry,bindings,client);
-  const scene=createDeformableScene(deformDocument,geometry,bindings,client);
+  const scene=createDeformableScene(deformDocument,geometry,bindings,client,document);
   scene.document=normalizeDocument(document);scene.rigid=rigid;
   const owners=new Set(rigid.rig.bodies.map((b:any)=>b.bone) as string[]);
   rigid.rig.bodies.forEach((body:any)=>{
@@ -36,10 +42,11 @@ export function createPhysicsScene(document:PhysicsProjectDocument,geometry:Geom
     for(const shape of shapes)scene.colliders.push({
       bone:body.bone,center:shape.center.map((v:number,k:number)=>v-body.pivot[k]) as Vec3,
       half:shape.size.map((v:number)=>v/2) as Vec3,rotation:shape.rotation??[0,0,0],
-      friction:r.friction,damping:0,kind:shape.type
+      friction:r.friction,damping:0,kind:shape.type,groupUuid:group.groupUuid,collections:r.collisionCollections
     });
   });
-  if(scene.colliders.length>16)throw new Error('柔体最多同时检测 16 个碰撞形状（包含刚体）。请合并复合碰撞体或减少碰撞对象。');
+  const errors:string[]=[];validateColliderBudget(scene,errors);
+  if(errors.length)throw new Error(errors.join('\n'));
   return scene;
 }
 export const compilePhysicsScene=(scene:PhysicsScene,id:string,reserved:string[]=[])=>isDeformable(scene)
