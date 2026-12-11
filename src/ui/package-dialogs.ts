@@ -48,10 +48,10 @@ export function openPhysicsExportDialog(): void {
   const project = physicsStore.getCurrentProjectKey(), stats = physicsStore.getStats();
   const deformable = stats.cloths > 0 || stats.softBodies > 0;
   const error = (e: unknown) => Blockbench.showMessageBox({
-    title: '导出物理片段', message: e instanceof Error ? e.message : String(e), icon: 'error'
+    title: '导出物理资源包', message: e instanceof Error ? e.message : String(e), icon: 'error'
   });
   new Dialog({
-    id: 'simple_physics_export_dialog', title: '导出物理片段', icon: 'archive', width: 560,
+    id: 'simple_physics_export_dialog', title: '导出物理资源包', icon: 'archive', width: 560,
     buttons: ['导出 ZIP', '取消'], confirmIndex: 0, cancelIndex: 1,
     form: {
       ...exportTargetFields(deformable),

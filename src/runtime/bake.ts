@@ -5,7 +5,10 @@ export interface BakeOptions {duration:number;fps:number;positionError:number;ro
 export interface BakedAnimation {
   geometry:Geometry;animation:any;samples:number;keyframes:number;
   /** Kept in memory so fragment exports can omit source animation and geometry. */
-  sourceGeometry?:Geometry;physicsBones?:string[];
+  sourceGeometry?:Geometry;
+  /** Bones whose full TRS is physics-owned, including omitted identity curves.
+   * Preview supplies this explicitly when samples also contain source animation. */
+  physicsBones?:string[];
   /** Generated bone -> source cube/face material bindings (editor-only). */
   cubeSources?:Record<string,{bone:string;cube:number;faces:Record<string,string>}>;
 }
@@ -49,6 +52,6 @@ export function bakeSamples(geometry:Geometry,samples:BakeSample[],options:BakeO
     }
     if(Object.keys(channels).length)bones[name]=channels;
   }
-  return {geometry,animation:{loop:options.loop?true:'hold_on_last_frame',override_previous_animation:true,
+  return {geometry,physicsBones:[...names],animation:{loop:options.loop?true:'hold_on_last_frame',override_previous_animation:true,
     animation_length:Math.max(1/60,times[times.length-1]??0),bones},samples:samples.length,keyframes};
 }

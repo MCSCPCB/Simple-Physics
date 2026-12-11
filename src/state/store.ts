@@ -4,7 +4,8 @@ import { getPhysicsPreviewHook } from '../hooks/preview';
 import { clone, normalizeDocument, type BoneBinding } from './document';
 import { SimulationClock } from './clock';
 import { currentGeometry } from '../runtime/blockbench';
-import { getEditableDeformableTopology, type EditableDeformableTopology } from '../runtime/deformable-geometry';
+import { getEditableDeformableTopology, hasEnabledPhysics, referencedPhysicsGroups, type EditableDeformableTopology } from '../runtime/deformable-geometry';
+import { isBakedGroup, disposeBakedGeometryProperties } from '../runtime/baked-geometry';
 import {
   CLOTH_PRESETS,
   COLLISION_PRESETS,
@@ -113,7 +114,7 @@ function estimateGroupSize(group: Group): [number, number, number] {
       maxX = Math.max(maxX, node.from[0], node.to[0]);
       maxY = Math.max(maxY, node.from[1], node.to[1]);
       maxZ = Math.max(maxZ, node.from[2], node.to[2]);
-    } else if (node instanceof Group && Array.isArray(node.children)) {
+    } else if (node instanceof Group && !isBakedGroup(node) && Array.isArray(node.children)) {
       node.children.forEach(visit);
     }
   };
@@ -133,7 +134,7 @@ function countDirectAndNestedCubes(group: Group): number {
   let count = 0;
   const visit = (node: OutlinerNode) => {
     if (node instanceof Cube) count += 1;
-    else if (node instanceof Group && Array.isArray(node.children)) {
+    else if (node instanceof Group && !isBakedGroup(node) && Array.isArray(node.children)) {
       node.children.forEach(visit);
     }
   };
@@ -229,7 +230,7 @@ export class PhysicsStore {
       while (parent instanceof Group) { names.unshift(parent.name); parent = parent.parent; }
       return JSON.stringify(names);
     };
-    return Group.all.map(g => ({ uuid: g.uuid, name: g.name, path: path(g) }));
+    return Group.all.filter(g => !isBakedGroup(g)).map(g => ({ uuid: g.uuid, name: g.name, path: path(g) }));
   }
 
   public getUndoSnapshot(): PhysicsProjectDocument {
@@ -238,7 +239,17 @@ export class PhysicsStore {
 
   public refreshGroupsAndSelection(): void {
     this.state.supportedFormat = isSupportedProject();
-    const groups: Group[] = typeof Group !== 'undefined' && Array.isArray(Group.all) ? Group.all : [];
+    const all: Group[] = typeof Group !== 'undefined' && Array.isArray(Group.all) ? Group.all : [];
+    const groups = all.filter(g => !isBakedGroup(g));
+    // Only identified output helpers are migrated. Never infer ownership from a name prefix.
+    const referenced = referencedPhysicsGroups(this.state.document);
+    for (const helper of all.filter(isBakedGroup)) {
+      const config = this.state.document.groups[helper.uuid];
+      if (config && !hasEnabledPhysics(config) && !referenced.has(helper.uuid)) {
+        if (typeof Vue !== 'undefined' && Vue.delete) Vue.delete(this.state.document.groups, helper.uuid);
+        else delete this.state.document.groups[helper.uuid];
+      }
+    }
     const edit=this.state.pointEdit,owner=this.state.document.groups[edit.ownerUuid];
     if(edit.active&&(!groups.some(g=>g.uuid===edit.ownerUuid)||!owner||!owner.cloth.enabled&&!owner.softBody.enabled||
       edit.zoneId&&!this.state.document.virtualObjects.some(v=>v.id===edit.zoneId&&v.kind==='pin_zone')))this.stopPointEdit();
@@ -252,7 +263,7 @@ export class PhysicsStore {
       }
     }
     if (activeGroup) {
-      this.state.selectedGroupUuid = activeGroup.uuid;
+      this.state.selectedGroupUuid = isBakedGroup(activeGroup) ? '' : activeGroup.uuid;
     } else if (
       this.state.selectedGroupUuid &&
       !groups.some(g => g.uuid === this.state.selectedGroupUuid)
@@ -298,6 +309,7 @@ export class PhysicsStore {
   }
 
   public selectGroupByUuid(uuid: string): void {
+    if (Group.all.some(g => g.uuid === uuid && isBakedGroup(g))) return;
     this.state.selectedGroupUuid = uuid;
     this.state.selectedVirtualId = '';
     this.state.activeInspectorTab = 'object';
@@ -310,6 +322,8 @@ export class PhysicsStore {
   }
 
   public ensureGroupConfig(groupUuid: string): GroupPhysicsData {
+    const group = typeof Group === 'undefined' ? undefined : Group.all.find(g => g.uuid === groupUuid);
+    if (group && isBakedGroup(group)) throw new Error(`烘焙辅助骨骼不能配置物理：${group.name}（${groupUuid}）`);
     let existing = this.state.document.groups[groupUuid];
     if (!existing) {
       existing = createDefaultGroupPhysics(groupUuid);
@@ -324,6 +338,7 @@ export class PhysicsStore {
 
   public getSelectedGroupConfig(): GroupPhysicsData | null {
     if (!this.state.selectedGroupUuid) return null;
+    if (typeof Group !== 'undefined' && Group.all.some(g => g.uuid === this.state.selectedGroupUuid && isBakedGroup(g))) return null;
     return this.ensureGroupConfig(this.state.selectedGroupUuid);
   }
 
@@ -709,10 +724,17 @@ export class PhysicsStore {
     const doc = clone(this.state.document);
     const bindings = this.getBoneBindings();
     const live = new Set(bindings.map(b => b.uuid));
-    // Keep deleted groups in the live history for undo; do not export orphans.
-    doc.groups = Object.fromEntries(Object.entries(doc.groups).filter(([id]) => live.has(id)));
-    doc.tracks=doc.tracks.filter(t=>t.property==='field_strength'||live.has(t.target));
-    doc.bindings = Object.fromEntries(bindings.map(b => [b.uuid, { name: b.name, path: b.path }]));
+    const referenced = referencedPhysicsGroups(doc);
+    const helpers = new Map(Group.all.filter(isBakedGroup).map(g => [g.uuid, g]));
+    // Invalid active/referenced output configurations need explicit repair, not silent data loss.
+    for (const [id, helper] of helpers) if (referenced.has(id) || doc.groups[id] && hasEnabledPhysics(doc.groups[id])) {
+      throw new Error(`物理配置引用了烘焙辅助骨骼：${helper.name}（${id}）`);
+    }
+    doc.groups = Object.fromEntries(Object.entries(doc.groups).filter(([id, group]) =>
+      !helpers.has(id) && (live.has(id) || hasEnabledPhysics(group) || referenced.has(id))));
+    // Preserve missing active targets so scene validation can report their saved name and UUID.
+    doc.bindings = { ...Object.fromEntries(Object.entries(doc.bindings ?? {}).filter(([id]) => !helpers.has(id) && doc.groups[id])),
+      ...Object.fromEntries(bindings.map(b => [b.uuid, { name: b.name, path: b.path }])) };
     return doc;
   }
 
@@ -898,7 +920,7 @@ export class PhysicsStore {
     if (typeof Project === 'undefined' || !Project) return;
     (Project as ModelProject & { simple_physics?: PhysicsProjectDocument }).simple_physics = this.getDocumentSnapshot();
     for (const group of Group.all) {
-      const value = this.state.document.groups[group.uuid];
+      const value = isBakedGroup(group) ? undefined : this.state.document.groups[group.uuid];
       (group as Group & { simple_physics?: GroupPhysicsData | Record<string, never> }).simple_physics = value ? clone(value) : {};
     }
   }
@@ -931,6 +953,7 @@ export class PhysicsStore {
     this.projectDocs.clear();
     this.committed.clear();
     this.selectedProject = '';
+    disposeBakedGeometryProperties();
   }
 }
 

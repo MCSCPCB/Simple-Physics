@@ -18,7 +18,7 @@ import { openNativeModel, openPhysicsExportDialog } from './ui/package-dialogs';
 import { createPhysicsInspectorPanel } from './ui/physics-panel';
 import { closePhysicsPreviewDialog, openPhysicsPreviewDialog } from './ui/preview-dialog';
 import { attachNativeTimeline, pauseNativeTimeline, syncPlayButtonIcon, withNativeTimeline } from './ui/native-timeline';
-import { openBakeDialog, openBakedExportDialog, applyReferenceShape } from './ui/bake-actions';
+import { openBakeDialog, applyReferenceShape } from './ui/bake-actions';
 import { openGifExportDialog } from './ui/gif-dialog';
 import { runAuthoringTool } from './ui/authoring-tools';
 import { PLUGIN_STYLES } from './ui/styles';
@@ -325,9 +325,9 @@ function registerPluginRuntime(): void {
 
   const actionExportPackage = track(
     new Action('simple_physics_export_package', {
-      name: '导出物理片段...',
+      name: '导出物理资源包...',
       description: '导出仅包含物理新增和必要修改代码的 ZIP',
-      icon: 'archive',
+      icon: 'science',
       category: 'file',
       plugin: PLUGIN_ID,
       condition: supportedCondition,
@@ -389,7 +389,7 @@ function registerPluginRuntime(): void {
   const actionExportConfig = track(
     new Action('simple_physics_export_config', {
       name: '导出物理配置...',
-      icon: 'file_download',
+      icon: 'hub',
       category: 'file',
       plugin: PLUGIN_ID,
       condition: supportedCondition,
@@ -478,18 +478,6 @@ function registerPluginRuntime(): void {
       condition: physicsModeCondition,
       click() {
         openBakeDialog(true);
-      }
-    })
-  );
-
-  const actionExportBakedZip = track(
-    new Action('simple_physics_export_baked_zip', {
-      name: '导出烘焙片段（ZIP）...',
-      icon: 'folder_zip',
-      plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
-      click() {
-        openBakedExportDialog();
       }
     })
   );
@@ -668,7 +656,7 @@ function registerPluginRuntime(): void {
         {
           name: '烘焙',
           icon: 'local_fire_department',
-          children: [actionBakeAnimation, actionBakePose, '_', actionExportBakedZip]
+          children: [actionBakeAnimation, actionBakePose]
         },
         {
           name: '高级工具',
@@ -688,7 +676,10 @@ function registerPluginRuntime(): void {
             actionBatchMaterials,
             actionMaterialPresets
           ]
-        }
+        },
+        '_',
+        actionExportPackage,
+        actionExportConfig
       ],
       {
         name: '物理',

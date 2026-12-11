@@ -1,11 +1,14 @@
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { physicsStore } from '../state/store';
-import { buildBakedFragments, exportFileName, validateExportOptions, zipPack } from '../io/archive';
-import { defaultPhysicsFileName, exportOptions, exportTargetFields } from './package-dialogs';
-import { isBakedGroup, prepareBakedGeometry } from '../runtime/baked-geometry';
+import { prepareBakedGeometry } from '../runtime/baked-geometry';
 import { formDialog, changeDocument } from './authoring-tools';
 import type { BakedAnimation, BakeOptions } from '../runtime/bake';
-import type { ExportPhysicsOptions } from '../types/physics';
+
+/** Only native Keyframes use editor axes; baked data and pack exports remain Bedrock. */
+function nativeDataPoint(channel:string,values:number[]){
+  const [x,y,z]=values;
+  return {x:channel==='position'||channel==='rotation'?-x:x,y:channel==='rotation'?-y:y,z};
+}
 
 /** Replace only the baked physical channels, never the rest of the animation. */
 export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
@@ -14,17 +17,14 @@ export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
   const geometry=prepareBakedGeometry(result),groups=geometry.groups;
   const physical=new Set(result.physicsBones??Object.keys(result.animation.bones));
   const channelsByBone=result.animation.bones as Record<string,Record<string,any>>;
-  // bakeSamples omits identity channels. Old helper keys must not survive a later rest-pose bake.
-  const trackNames=new Set([...Object.keys(channelsByBone),...[...physical].filter(name=>{
-    const group=groups.get(name);return group&&isBakedGroup(group);
-  })]);
-  const tracks=[...trackNames].filter(name=>physical.has(name)).map(name=>[name,channelsByBone[name]??{}] as const);
-  const replaced=tracks.flatMap(([name,channels])=>
+  // Ownership is independent of sparse curves: identity TRS still replaces old motion.
+  const tracks=[...physical].map(name=>[name,channelsByBone[name]??{}] as const);
+  const replaced=tracks.flatMap(([name])=>
     (animation.animators[groups.get(name)?.uuid??'']?.keyframes??[]).filter(frame=>
-      (groups.has(name)&&isBakedGroup(groups.get(name)!))||Object.prototype.hasOwnProperty.call(channels,frame.channel)));
+      ['position','rotation','scale'].includes(frame.channel)));
   physicsStore.resetPreview();
-  Undo.initEdit({animations:[animation],keyframes:replaced,
-    ...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+  const animations=[...new Set([animation,...geometry.affectedAnimations])];
+  Undo.initEdit({animations,keyframes:replaced,...geometry.undoAspects});
   const added:BBKeyframe[]=[];
   try {
     geometry.materialize();
@@ -37,13 +37,12 @@ export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
         const frames=Array.isArray(curve)?{'0':curve}:curve;
         for(const [time,values]of Object.entries(frames) as Array<[string,number[]]>)
           added.push(animator.addKeyframe({channel,time:Number(time),interpolation:'linear',
-            data_points:[{x:values[0],y:values[1],z:values[2]}]}));
+            data_points:[nativeDataPoint(channel,values)]}));
       }
     }
     animation.length=Math.max(animation.length,result.animation.animation_length);
     animation.snapping=fps;
-    Undo.finishEdit('烘焙物理动画',{animations:[animation],keyframes:added,
-      ...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+    Undo.finishEdit('烘焙物理动画',{animations,keyframes:added,...geometry.undoAspects});
   } catch(error) { Undo.cancelEdit(true); throw error; }
   animation.select();
   Blockbench.showQuickMessage(`已写入动画：${animation.name}`,3500);
@@ -57,8 +56,8 @@ export function addAnimation(result:BakedAnimation,name:string,fps:number){
   animation.createUniqueName();
   physicsStore.resetPreview();
   // Keep the aspect list live so cancelEdit(true) also removes a partially added animation.
-  const animations:BBAnimation[]=[];
-  Undo.initEdit({animations,...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+  const animations:BBAnimation[]=[...geometry.affectedAnimations];
+  Undo.initEdit({animations,...geometry.undoAspects});
   try {
     geometry.materialize();
     animations.push(animation);
@@ -69,23 +68,13 @@ export function addAnimation(result:BakedAnimation,name:string,fps:number){
       for(const[channel,curve]of Object.entries(channels)){
         const frames=Array.isArray(curve)?{'0':curve}:curve;
         for(const [time,values]of Object.entries(frames) as Array<[string,number[]]>)
-          animator.addKeyframe({channel,time:Number(time),interpolation:'linear',data_points:[{x:values[0],y:values[1],z:values[2]}]});
+          animator.addKeyframe({channel,time:Number(time),interpolation:'linear',data_points:[nativeDataPoint(channel,values)]});
       }
     }
-    Undo.finishEdit('烘焙物理动画',{animations,
-      ...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+    Undo.finishEdit('烘焙物理动画',{animations,...geometry.undoAspects});
   } catch(error) { Undo.cancelEdit(true); throw error; }
   animation.select();
   Blockbench.showQuickMessage(`已新增动画：${animation.name}`,3500);
-}
-async function exportBaked(result:BakedAnimation,options:ExportPhysicsOptions){
-  if(!result.sourceGeometry)throw new Error('烘焙结果缺少原模型信息，请重新烘焙。');
-  const project=Project,name=exportFileName(options.fileName);
-  const files=buildBakedFragments(result.sourceGeometry,result,options);
-  const content=await zipPack(files);
-  if(!ModelProject.all.includes(project))throw new Error('原项目已关闭，无法完成导出。');
-  Blockbench.export({resource_id:'simple_physics_baked',type:'资源包代码片段',extensions:['zip'],name,savetype:'buffer',content},
-    ()=>Blockbench.showQuickMessage(`已导出：${name}.zip`,2800));
 }
 function bakeFields(currentPose:boolean):Record<string,any>{
   return {
@@ -109,8 +98,6 @@ function bakeOptions(v:Record<string,any>):BakeOptions{
     rotationError:v.customTolerance?v.rotationError:.1,
     scaleError:v.customTolerance?v.scaleError:.001,loop:Boolean(v.loop)};
 }
-const hasFlexibleBodies=()=>Object.values(physicsStore.state.document.groups).some(g=>g.cloth.enabled||g.softBody.enabled);
-
 export function openBakeDialog(currentPose=false){
   const project=physicsStore.getCurrentProjectKey(),hook=getPhysicsPreviewHook();
   const fields=bakeFields(currentPose);
@@ -121,7 +108,6 @@ export function openBakeDialog(currentPose=false){
       condition:(v:any)=>!Animator.selected||v.target==='new'},
     duration:fields.duration,fps:fields.fps,
     loop:{...fields.loop,condition:(v:any)=>!currentPose&&(!Animator.selected||v.target==='new')},
-    switchToAnimate:{label:'完成后切换到动画模式',type:'checkbox',value:true},
     customTolerance:fields.customTolerance,positionError:fields.positionError,
     rotationError:fields.rotationError,scaleError:fields.scaleError
   },v=>{
@@ -135,35 +121,12 @@ export function openBakeDialog(currentPose=false){
           if(!animation||Animator.selected!==animation)throw new Error('所选动画已改变，取消写入。');
           writeToCurrentAnimation(result,options.fps);
         }else addAnimation(result,v.name,options.fps);
-        if(v.switchToAnimate&&typeof Modes!=='undefined')Modes.options?.animate?.select();
+        if(typeof Modes!=='undefined')Modes.options?.animate?.select?.();
       }catch(e){Blockbench.showMessageBox({title:'物理烘焙',message:String(e),icon:'error'});}
     })();
   });
 }
 
-export function openBakedExportDialog(currentPose=false){
-  const project=physicsStore.getCurrentProjectKey(),hook=getPhysicsPreviewHook(),flexible=hasFlexibleBodies();
-  // Reuse export target semantics without adding description/question icons.
-  const targets=Object.fromEntries(Object.entries(exportTargetFields(flexible)).map(([key,field])=>{
-    const {description,...plain}=field;
-    return [key,plain];
-  }));
-  formDialog('导出烘焙片段（ZIP）',{
-    name:{label:'ZIP 文件名',value:defaultPhysicsFileName()},
-    ...targets,...bakeFields(currentPose)
-  },v=>{
-    if(!currentPose&&!hook.bake||currentPose&&!hook.captureCurrentPose)throw new Error('预览模块尚未就绪。');
-    const archiveOptions=exportOptions(v,v.name);
-    validateExportOptions(archiveOptions,flexible);
-    void (async()=>{
-      try{
-        const result=currentPose?hook.captureCurrentPose!():await hook.bake!(bakeOptions(v));
-        if(project!==physicsStore.getCurrentProjectKey())throw new Error('项目已切换，取消导出。');
-        await exportBaked(result,archiveOptions);
-      }catch(e){Blockbench.showMessageBox({title:'物理烘焙',message:String(e),icon:'error'});}
-    })();
-  });
-}
 export function applyReferenceShape(){
   const group=physicsStore.getSelectedGroupConfig(),hook=getPhysicsPreviewHook();
   if(!group||!hook.referencePoints)throw new Error('请选择正在预览的柔体分组。');

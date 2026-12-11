@@ -10,6 +10,26 @@ import { createDefaultProjectDocument } from '../presets/physics-presets';
 import { validateColliderBudget } from './surface-collision';
 import { attachmentOrder, bindToTets, type Attachment } from './deformable-attachments';
 
+export const hasEnabledPhysics = (group: GroupPhysicsData): boolean =>
+  group.rigidBody.enabled || group.cloth.enabled || group.softBody.enabled || group.collision.enabled;
+
+/** References keep even disabled configurations meaningful (and missing targets actionable). */
+export function referencedPhysicsGroups(document: PhysicsProjectDocument): Set<string> {
+  const ids = new Set<string>();
+  const add = (id: string) => { if (id) ids.add(id); };
+  for (const object of document.virtualObjects) {
+    add(object.parentGroupUuid);
+    if (object.kind === 'constraint') { add(object.objectAUuid); add(object.objectBUuid); }
+    if (object.kind === 'pin_zone') add(object.followGroupUuid);
+  }
+  for (const group of Object.values(document.groups)) {
+    add(group.cloth.edgePins.targetGroupUuid);
+    group.interactions.excludeGroups.forEach(add);
+  }
+  for (const track of document.tracks) if (track.property !== 'field_strength') add(track.target);
+  return ids;
+}
+
 export type Point = { rest: Vec3; local: Vec3; bone: string; owner: number; mass: number; pin: number; radius: number;
   key: string; goal: number; stiffness: number; damping: number; top?: boolean; passive?: boolean; attachment?: Attachment };
 export type Link = { a: number; b: number; length: number; pull: number; push: number; damping: number; compressionDamping: number; owner: number };
@@ -222,6 +242,16 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
   }
   if(world.useGravity&&Math.hypot(...world.gravity)>100)throw new Error('柔体重力加速度上限为 100 m/s²。');
   if(source.bones.some(b=>b.name.includes("'")||/[\r\n]/.test(b.name)))throw new Error('骨骼名称不能包含单引号或换行。');
+  const referenced = referencedPhysicsGroups(document), errors: string[] = [];
+  const configured = Object.values(document.groups).filter(g => hasEnabledPhysics(g) || referenced.has(g.groupUuid));
+  // Validate before generating any points: pins can dereference another group's frame.
+  for (const g of configured) {
+    const name = names.get(g.groupUuid);
+    if (name && bones.has(name)) continue;
+    const label = name ?? document.bindings?.[g.groupUuid]?.name;
+    errors.push(`找不到配置对应的骨骼：${label ? `${label}（${g.groupUuid}）` : g.groupUuid}`);
+  }
+  if (errors.length) throw new Error(errors.join('\n'));
   const scene: DeformableScene = { kind:'deformable', document, sourceGeometry:clone(source), geometry, bindings,
     points:[], links:[], tets:[], tiles:[], owners:[], colliders:[], hiddenBones:new Set(), client };
   const frames = boneFrames(source);
@@ -230,11 +260,9 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
   const helper = () => { let i=used.size, n=''; do { n=`sp_deform_${i++}`; } while(used.has(n)); used.add(n); return n; };
   const boneOwners=physicsBoneOwners(ownershipDocument?normalizeDocument(ownershipDocument):document,source,bindings);
   const sourceIds=new Map(bindings.map(b=>[b.name,b.uuid]));
-  const errors: string[] = [];
   const attachments:Array<{point:number;target:string;name:string}>=[];
-  for (const g of Object.values(document.groups)) {
-    const name = names.get(g.groupUuid), bone = name && bones.get(name);
-    if (!bone) { errors.push(`找不到配置对应的骨骼：${g.groupUuid}`); continue; }
+  for (const g of configured) {
+    const name = names.get(g.groupUuid)!, bone = bones.get(name)!;
     if (g.rigidBody.enabled) errors.push(`${name}：刚体与柔体的双向耦合尚未接入，请分开预览/导出。`);
     if (g.collision.enabled) {
       const c=g.collision;
