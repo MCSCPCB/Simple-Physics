@@ -285,7 +285,10 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.seekVersion++;physicsStore.cancelPendingSeek(this.state.animationTime);
     physicsStore.setPlayback('paused');this.draw();
     const bones=this.localPose([...this.state.groups,...(this.state.generated?.groups??[])]);
-    return bakeSamples(this.state.scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false});
+    const scene=this.state.scene;
+    return {...bakeSamples(scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false}),
+      sourceGeometry:isDeformable(scene)?scene.sourceGeometry:scene.geometry,
+      physicsBones:this.state.simulation.transforms().map((b:any)=>b.bone)};
   }
   referencePoints(groupUuid:string){
     this.ensureSimulation();if(!this.state||!isDeformable(this.state.scene))throw new Error('请选择正在预览的柔体。');
@@ -326,7 +329,9 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
           await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));slice=performance.now();
         }
       }
-      return bakeSamples(state.scene.geometry,samples,options);
+      return {...bakeSamples(state.scene.geometry,samples,options),
+        sourceGeometry:isDeformable(state.scene)?state.scene.sourceGeometry:state.scene.geometry,
+        physicsBones:simulation.transforms().map((b:any)=>b.bone)};
     }finally{
       this.baking=false;Blockbench.setProgress(0);
       if(this.state===state&&Project===project){state.animationTime=previousTime;this.sampleAnimation();this.draw();}

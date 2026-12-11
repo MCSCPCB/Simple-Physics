@@ -49,5 +49,5 @@ export function createPhysicsScene(document:PhysicsProjectDocument,geometry:Geom
   if(errors.length)throw new Error(errors.join('\n'));
   return scene;
 }
-export const compilePhysicsScene=(scene:PhysicsScene,id:string,reserved:string[]=[])=>isDeformable(scene)
-  ?compileDeformableScene(scene,id,reserved):compileRigidScene(scene,id,reserved);
+export const compilePhysicsScene=(scene:PhysicsScene,id:string,reserved:string[]=[],variablePrefix='')=>isDeformable(scene)
+  ?compileDeformableScene(scene,id,reserved,variablePrefix):compileRigidScene(scene,id,reserved,variablePrefix);

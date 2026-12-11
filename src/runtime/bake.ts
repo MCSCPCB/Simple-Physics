@@ -2,7 +2,11 @@ import type { Geometry } from './rigid';
 export interface BoneSample {bone:string;position:number[];rotation:number[];scale:number[]}
 export interface BakeSample {time:number;bones:BoneSample[]}
 export interface BakeOptions {duration:number;fps:number;positionError:number;rotationError:number;scaleError:number;loop:boolean}
-export interface BakedAnimation {geometry:Geometry;animation:any;samples:number;keyframes:number}
+export interface BakedAnimation {
+  geometry:Geometry;animation:any;samples:number;keyframes:number;
+  /** Kept in memory so fragment exports can omit source animation and geometry. */
+  sourceGeometry?:Geometry;physicsBones?:string[];
+}
 
 /** Error is measured against linear interpolation at every sampled time.
  * Endpoints are always retained, so bounded simplification cannot move seams. */

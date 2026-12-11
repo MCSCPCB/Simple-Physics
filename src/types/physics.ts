@@ -454,45 +454,19 @@ export interface PreviewSessionState {
 }
 
 // ============================================================================
-// 导入模式（常规模型 vs 整包导入）与导出配置
+// 资源包代码片段导出配置（模型使用 Blockbench 原生打开流程）
 // ============================================================================
 
-export type PackageSourceKind = 'folder' | 'zip' | 'mcpack' | 'mcaddon';
-
-export interface LoadedPackageContext {
-  /** 内存中的资源包会话；绝不把原始文件内容放进 Vue 响应式状态。 */
-  sessionId?: string;
-  /** 当前是否处于整包模式 */
-  active: boolean;
-  /** 导入来源类型 */
-  sourceKind: PackageSourceKind | null;
-  /** 显示名称（文件夹名或包文件名） */
-  displayName: string;
-  /** 本地路径（桌面端可用，网页端可能为空） */
-  sourcePath: string;
-  /** 网页端文件句柄或文件数量摘要 */
-  fileCount: number;
-  /** 当前识别/选中的实体标识（可选展示） */
-  entityIdentifier: string;
-  /** 导入时间戳 */
-  loadedAt: number | null;
-}
-
-export type ExportArchiveFormat = 'mcpack' | 'zip';
-
 export interface ExportPhysicsOptions {
-  targetIdentifier?: string;
-  targetKind?: 'entity' | 'attachable';
-  /** 导出格式（必选 .mcpack 或 .zip） */
-  format: ExportArchiveFormat;
+  /** 用于命名文件和物理动画，不复制目标的原有定义。 */
+  targetIdentifier: string;
+  targetKind: 'entity' | 'attachable';
+  /** 目标实体或附着物中已经绑定的模型别名。 */
+  geometryAlias: string;
+  /** 柔体需要修改的现有渲染控制器。 */
+  renderController: string;
   /** 导出文件名（不含扩展名） */
   fileName: string;
-  /** 导出模式：已导入整包时为“整包植入”，否则为“最小可运行包” */
-  mode: 'inject_package' | 'minimal_standalone';
-  /** 是否在导出包中顺带写入一份物理配置备份 */
-  includePhysicsConfig: boolean;
-  /** 覆盖/写入策略（仅整包模式下展示） */
-  overwriteExisting: boolean;
 }
 
 // ============================================================================

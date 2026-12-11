@@ -14,13 +14,13 @@ const occurrences=(text,scope)=>{
   return ranked(counts);
 };
 
-export function minifier({frequencyText='',reservedNames=[],externalNames=[]}={}){
+export function minifier({frequencyText='',reservedNames=[],externalNames=[],variablePrefix=''}={}){
   const roots=new Map(),reserved=new Set([...reservedNames,...externalNames]),external=new Set(externalNames);
   let count=0;
   const variable=name=>{
     if(roots.has(name))return roots.get(name);
-    let output=external.has(name)||name.startsWith('v.ragdoll_')?name:publicNames.get(name);
-    if(!output)do{output='v.'+short(count++);}while(reserved.has(output));
+    let output=variablePrefix?undefined:external.has(name)||name.startsWith('v.ragdoll_')?name:publicNames.get(name);
+    if(!output)do{output='v.'+variablePrefix+short(count++);}while(reserved.has(output));
     roots.set(name,output);return output;
   };
   for(const name of occurrences(frequencyText,'v'))variable(name);

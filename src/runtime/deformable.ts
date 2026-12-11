@@ -395,11 +395,11 @@ function fitTile(tile:Tile,i:number) {
   ];
 }
 
-export function compileDeformableScene(scene:DeformableScene,id:string,reservedNames:string[]=[]) {
+export function compileDeformableScene(scene:DeformableScene,id:string,reservedNames:string[]=[],variablePrefix='') {
   const raw=deformableProgram(scene);
   const rigid=scene.rigid?compileRigidScene(scene.rigid,id+'_rigid',reservedNames):undefined;
   const initial=[...(rigid?.initialize??[]),...raw.initialize];
-  const namespace=minifier({frequencyText:emit([initial,rigid?.frameChunks??[],raw.frameChunks]),reservedNames});
+  const namespace=minifier({frequencyText:emit([initial,rigid?.frameChunks??[],raw.frameChunks]),reservedNames,variablePrefix});
   const source=(nodes:any[])=>namespace(emit(nodes));
   const split=(nodes:any[],suffix:string)=>splitStatements(nodes,source,{limit:63000,target:60000,prefix:`d_${suffix}`});
   // Compile each kernel once, then repeat ordered animation references. This is
@@ -414,7 +414,13 @@ export function compileDeformableScene(scene:DeformableScene,id:string,reservedN
   const oneStep=[...stepStart,...integrate,...Array.from({length:phases.iterations},()=>solve).flat(),...end,...stepEnd];
   const deformChunks=[...begin,...Array.from({length:6},()=>oneStep).flat(),...split(phases.finish,'finish')];
   const guarded=new Map<any,any>();
-  const frameChunks=[...(rigid?.frameChunks??[]),...deformChunks.map(nodes=>{
+  // Mixed scenes emit both solvers in this final namespace. Recheck rigid
+  // carriers here because their first compilation may use shorter names.
+  const rigidChunks=new Map<any,any[]>();
+  const frameChunks=[...(rigid?.frameChunks??[]).flatMap((nodes:any[])=>{
+    if(!rigidChunks.has(nodes))rigidChunks.set(nodes,split(nodes,'rigid'));
+    return rigidChunks.get(nodes)!;
+  }),...deformChunks.map(nodes=>{
     if(!rigid)return nodes;
     if(!guarded.has(nodes))guarded.set(nodes,[If('v.active',nodes)]);
     return guarded.get(nodes);

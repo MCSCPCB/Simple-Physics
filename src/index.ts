@@ -13,7 +13,7 @@ import { PackageRuntime } from './io/package-runtime';
 import { clearSceneCache } from './runtime/blockbench';
 import { physicsStore } from './state/store';
 import { triggerExportStandaloneConfig, triggerImportStandaloneConfig } from './ui/config-actions';
-import { openPackageImportDialog, openPhysicsExportDialog } from './ui/package-dialogs';
+import { openNativeModel, openPhysicsExportDialog } from './ui/package-dialogs';
 import { createPhysicsInspectorPanel } from './ui/physics-panel';
 import { closePhysicsPreviewDialog, openPhysicsPreviewDialog } from './ui/preview-dialog';
 import { attachNativeTimeline, pauseNativeTimeline, syncPlayButtonIcon, withNativeTimeline } from './ui/native-timeline';
@@ -230,7 +230,7 @@ function registerPluginRuntime(): void {
   track(createVirtualObjectsPanel());
   track(
     createPhysicsWorldPanel({
-      onOpenImportDialog: () => openPackageImportDialog(),
+      onOpenModel: () => openNativeModel(),
       onOpenExportDialog: () => openPhysicsExportDialog()
     })
   );
@@ -260,24 +260,23 @@ function registerPluginRuntime(): void {
     })
   );
 
-  const actionImportPackage = track(
-    new Action('simple_physics_import_package', {
-      name: '导入资源包...',
-      description: '导入 Bedrock 版资源包或附加包',
-      icon: 'folder_zip',
+  const actionOpenModel = track(
+    new Action('simple_physics_open_model', {
+      name: '打开模型...',
+      description: '使用 Blockbench 原生流程打开模型',
+      icon: 'file_open',
       category: 'file',
       plugin: PLUGIN_ID,
-      condition: supportedCondition,
       click() {
-        openPackageImportDialog();
+        openNativeModel();
       }
     })
   );
 
   const actionExportPackage = track(
     new Action('simple_physics_export_package', {
-      name: '导出物理包...',
-      description: '导出包含物理模拟的 Bedrock 版资源包',
+      name: '导出资源包',
+      description: '导出仅包含物理新增和必要修改代码的 ZIP',
       icon: 'archive',
       category: 'file',
       plugin: PLUGIN_ID,
@@ -351,12 +350,10 @@ function registerPluginRuntime(): void {
   );
 
   // 将导入/导出收纳进 Blockbench 原生「文件 -> 导入」「文件 -> 导出」子菜单，符合原生交互习惯
-  MenuBar.addAction(actionImportPackage, 'file.import');
   MenuBar.addAction(actionImportConfig, 'file.import');
   MenuBar.addAction(actionExportPackage, 'file.export');
   MenuBar.addAction(actionExportConfig, 'file.export');
   addedFileMenuActionIds.push(
-    'file.import.simple_physics_import_package',
     'file.import.simple_physics_import_config',
     'file.export.simple_physics_export_package',
     'file.export.simple_physics_export_config'
@@ -608,7 +605,7 @@ function registerPluginRuntime(): void {
           ]
         },
         '_',
-        actionImportPackage,
+        actionOpenModel,
         actionExportPackage,
         '_',
         actionImportConfig,
@@ -677,7 +674,6 @@ function registerPluginRuntime(): void {
     Blockbench.on('close_project', data => {
       if (data?.project?.uuid) {
         physicsStore.releaseProject(data.project.uuid);
-        packageRuntime?.releaseProject(data.project.uuid);
       }
     })
   );
@@ -726,7 +722,6 @@ function disposePluginRuntime(): void {
   }
   physicsStore.dispose();
   previewRuntime?.dispose();
-  packageRuntime?.dispose();
   clearSceneCache();
 
   while (addedFileMenuActionIds.length > 0) {
@@ -783,7 +778,7 @@ BBPlugin.register(PLUGIN_ID, {
     '- **物理模式**：在大纲中选择分组，配置刚体、布料、软体与碰撞属性，并通过时间线实时预览模拟效果。',
     '- **物理对象**：添加并管理力场、刚体约束与钉固区域。',
     '- **物理世界**：调整重力、地面与求解器参数。',
-    '- **导入与导出**：支持导入资源包或附加包，并将结果导出为 .mcpack 或 .zip 文件。'
+    '- **打开与导出**：使用 Blockbench 原生流程打开模型；“导出资源包”生成仅含物理新增和必要修改 JSON 代码的 ZIP，供合入已有资源包。'
   ].join('\n'),
   version: PLUGIN_VERSION,
   variant: 'both',

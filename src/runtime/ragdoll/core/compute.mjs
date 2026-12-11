@@ -44,7 +44,7 @@ export function structureKey(entry){
 }
 
 // Specialized schedules remain useful when a shared kernel would be larger.
-export function compileSpecializedPrograms(entries,{reservedNames=[]}={}){
+export function compileSpecializedPrograms(entries,{reservedNames=[],variablePrefix=''}={}){
   entries=prepareOutputs(entries);
   const step=mergeGroups(entries.map(e=>e.frameChunks[1][0].yes),profile);
   const resets=[A(slot,0)];
@@ -52,7 +52,7 @@ export function compileSpecializedPrograms(entries,{reservedNames=[]}={}){
     step,resets,A(profile,0)];
   const frequencyText=emit(all),written=assigned(all);
   const external=[...frequencyText.matchAll(/(?<![\w.])v\.\w+/g)].map(m=>m[0]).filter(n=>!written.has(n));
-  const namespace=minifier({frequencyText,reservedNames,externalNames:external});
+  const namespace=minifier({frequencyText,reservedNames,externalNames:external,variablePrefix});
   const compact=expressionCompactor();
   const source=(nodes,target='molang')=>target==='molang'?namespace(emit(nodes,target,{expression:compact})):emit(nodes,target);
   const split=(nodes,prefix)=>splitStatements(nodes,source,{limit:63900,target:61500,prefix});
@@ -112,7 +112,7 @@ export function compileSpecializedPrograms(entries,{reservedNames=[]}={}){
 
 // All actors use the same ordered animations, but keep their own parameters and
 // simulation state. Only the per-bone render expressions stay entity specific.
-export function compilePrograms(entries,{reservedNames=[]}={}){
+export function compilePrograms(entries,{reservedNames=[],variablePrefix=''}={}){
   entries=prepareOutputs(entries);
   const merger=parameterMerger(profile),ready='v.compute_ready';
   const maps=entries.map(e=>new Map(flatten(e.initialize).map(n=>{
@@ -129,7 +129,7 @@ export function compilePrograms(entries,{reservedNames=[]}={}){
   const all=[initial,begin,step,output,entries.map(e=>e.rootOutputs),perInitial];
   const frequencyText=emit(all),written=assigned(all);
   const external=[...frequencyText.matchAll(/(?<![\w.])v\.\w+/g)].map(m=>m[0]).filter(n=>!written.has(n));
-  const namespace=minifier({frequencyText,reservedNames,externalNames:external});
+  const namespace=minifier({frequencyText,reservedNames,externalNames:external,variablePrefix});
   const compact=expressionCompactor();
   const source=(nodes,target='molang')=>target==='molang'?namespace(emit(nodes,target,{expression:compact})):emit(nodes,target);
   const split=(nodes,name)=>splitStatements(nodes,source,{limit:63900,target:61500,prefix:'compute_'+name});

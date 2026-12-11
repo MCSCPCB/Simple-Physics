@@ -21,7 +21,6 @@ import type {
   ForceFieldType,
   GroupPhysicsComponentType,
   GroupPhysicsData,
-  LoadedPackageContext,
   PhysicsProjectDocument,
   PreviewDisplayOptions,
   PreviewPlaybackState,
@@ -54,25 +53,10 @@ export interface PhysicsUIState {
   groupsList: GroupSummary[];
   /** 当前项目的完整物理文档 */
   document: PhysicsProjectDocument;
-  /** 当前整包导入上下文 */
-  packageContext: LoadedPackageContext;
   /** 预览状态与图层规范开关 */
   preview: PreviewSessionState;
   /** 面板重渲染版本号 */
   revision: number;
-}
-
-function createEmptyPackageContext(): LoadedPackageContext {
-  return {
-    sessionId: undefined,
-    active: false,
-    sourceKind: null,
-    displayName: '',
-    sourcePath: '',
-    fileCount: 0,
-    entityIdentifier: '',
-    loadedAt: null
-  };
 }
 
 function deepClone<T>(val: T): T {
@@ -128,7 +112,6 @@ function countDirectAndNestedCubes(group: Group): number {
 export class PhysicsStore {
   /** 每个 Project UUID 独立保存一份文档，切换多标签页互不串数据 */
   private projectDocs = new Map<string, PhysicsProjectDocument>();
-  private projectPackages = new Map<string, LoadedPackageContext>();
   private previewTimer: number | null = null;
   private clock = new SimulationClock();
   private selectedProject = '';
@@ -148,7 +131,6 @@ export class PhysicsStore {
       activeObjectSection: 'rigid_body',
       groupsList: [],
       document: createDefaultProjectDocument(),
-      packageContext: createEmptyPackageContext(),
       preview: {
         playback: 'stopped',
         elapsedTime: 0,
@@ -186,13 +168,6 @@ export class PhysicsStore {
     if (!this.committed.has(key)) this.committed.set(key, clone(doc));
     this.state.document = doc;
 
-    let pkg = this.projectPackages.get(key);
-    if (!pkg) {
-      pkg = createEmptyPackageContext();
-      this.projectPackages.set(key, pkg);
-    }
-    this.state.packageContext = pkg;
-
     if (
       this.state.selectedVirtualId &&
       !doc.virtualObjects.some(v => v.id === this.state.selectedVirtualId)
@@ -205,7 +180,6 @@ export class PhysicsStore {
 
   public releaseProject(projectUuid: string): void {
     this.projectDocs.delete(projectUuid);
-    this.projectPackages.delete(projectUuid);
     this.committed.delete(projectUuid);
     if (this.selectedProject === projectUuid) this.resetPreview();
   }
@@ -561,20 +535,6 @@ export class PhysicsStore {
     else getPhysicsPreviewHook().onDocumentUpdated(this.getDocumentSnapshot());
   }
 
-  public setPackageContext(patch: Partial<LoadedPackageContext>): void {
-    Object.assign(this.state.packageContext, patch);
-    const key = this.getCurrentProjectKey();
-    this.projectPackages.set(key, this.state.packageContext);
-    this.state.revision += 1;
-  }
-
-  public clearPackageContext(): void {
-    Object.assign(this.state.packageContext, createEmptyPackageContext());
-    const key = this.getCurrentProjectKey();
-    this.projectPackages.set(key, this.state.packageContext);
-    this.state.revision += 1;
-  }
-
   // ============================================================================
   // 唯一的预览时钟（同一次固定步进同时更新模拟和显示时间）
   // ============================================================================
@@ -765,7 +725,6 @@ export class PhysicsStore {
   public dispose(): void {
     this.resetPreview();
     this.projectDocs.clear();
-    this.projectPackages.clear();
     this.committed.clear();
     this.selectedProject = '';
   }

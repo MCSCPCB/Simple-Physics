@@ -1,24 +1,20 @@
 import { PHYSICS_MODE_ID, PLUGIN_ID, isSupportedProject } from '../constants';
-import { getPackageIOHook } from '../hooks/package-io';
 import { physicsStore } from '../state/store';
 import { defineVueComponent } from './vue-component';
 
 export interface WorldPanelCallbacks {
-  onOpenImportDialog: () => void;
+  onOpenModel: () => void;
   onOpenExportDialog: () => void;
 }
 
 const WORLD_PANEL_TEMPLATE = /* html */ `
 <div class="sp_panel_shell">
   <div class="sp_panel_toolbar">
-    <div class="sp_tool_icon" title="导入资源包..." @click="openImport">
-      <i class="material-icons">folder_zip</i>
+    <div class="sp_tool_icon" title="打开模型..." @click="openModel">
+      <i class="material-icons">file_open</i>
     </div>
-    <div class="sp_tool_icon" title="导出物理包..." @click="openExport">
+    <div class="sp_tool_icon" title="导出资源包" @click="openExport">
       <i class="material-icons">archive</i>
-    </div>
-    <div class="sp_tool_icon" v-if="ui.packageContext.active" title="卸载资源包" @click="clearPackage">
-      <i class="material-icons">link_off</i>
     </div>
     <div style="flex:1;"></div>
     <div class="sp_tool_icon" title="重置为默认值" @click="resetWorld">
@@ -27,16 +23,6 @@ const WORLD_PANEL_TEMPLATE = /* html */ `
   </div>
 
   <div class="sp_panel_body">
-    <div class="sp_bar">
-      <label>来源</label>
-      <div class="sp_field" style="color:var(--color-subtle_text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-        <span v-if="ui.packageContext.active" style="color:var(--color-light);" :title="ui.packageContext.displayName">
-          {{ ui.packageContext.displayName }}
-        </span>
-        <span v-else>当前项目</span>
-      </div>
-    </div>
-
     <div class="sp_bar">
       <label>重力</label>
       <div class="sp_field">
@@ -190,17 +176,11 @@ export function createPhysicsWorldPanel(callbacks: WorldPanelCallbacks): Panel {
         physicsStore.resetWorldDefaults();
         Blockbench.showQuickMessage('已重置物理世界');
       },
-      clearPackage() {
-        const prev = { ...physicsStore.state.packageContext };
-        getPackageIOHook().clearLoadedPackage?.(prev);
-        physicsStore.clearPackageContext();
-        Blockbench.showQuickMessage('已卸载资源包');
-      },
       onParamChange() {
         physicsStore.notifyDocumentChanged();
       },
-      openImport() {
-        callbacks.onOpenImportDialog();
+      openModel() {
+        callbacks.onOpenModel();
       },
       openExport() {
         callbacks.onOpenExportDialog();

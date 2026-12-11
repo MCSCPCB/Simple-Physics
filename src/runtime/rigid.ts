@@ -190,8 +190,8 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
   return { document, geometry, config, rig, raw, client: normalizedClient };
 }
 
-export function compileRigidScene(scene: RigidScene, id: string, reservedNames: string[] = []): any {
-  const program=compilePrograms([{ name: id, rig: scene.rig, ...scene.raw }], { reservedNames })[0];
+export function compileRigidScene(scene: RigidScene, id: string, reservedNames: string[] = [], variablePrefix = ''): any {
+  const program=compilePrograms([{ name: id, rig: scene.rig, ...scene.raw }], { reservedNames, variablePrefix })[0];
   const animation=program.animation;
   program.animation=(...args:any[])=>{
     const result=animation(...args);

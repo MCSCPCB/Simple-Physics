@@ -46,6 +46,16 @@ Local changes:
 - The mixed scene compiler runs rigid chunks before deformable chunks under
   one variable namespace, so pins and collisions read the current simulated
   transforms instead of relying on a second render/query feedback cycle.
+- `core/minify.mjs` and `core/compute.mjs` accept a compact variable prefix for
+  fragment exports. The existing token-aware name mapping preserves quoted
+  bone names; exports use `v.sp_*` because there is no imported pack to scan.
+  Chunk sizes are measured after that mapping. The mixed compiler also splits
+  rigid carriers again in its final namespace, preserving their execution order.
+- Model opening delegates to Blockbench's `open_model` action, as defined in
+  `js/io/io.js` at Blockbench commit
+  `9ce0c69767b69f2c73125e44fc93d3c700215260`. No custom model loader is installed.
+  Export ZIPs contain JSON integration fragments, without pack scaffolding;
+  geometry edits use the existing cube replacement and helper-bone output.
 
 These are plugin adaptations, not claims that the source samples already
 contained every combined feature. `tests/interactions.test.ts` covers force
