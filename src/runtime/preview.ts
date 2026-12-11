@@ -11,6 +11,8 @@ import { PhysicsViewport } from './viewport';
 import { setPreviewTime, pauseNativeTimeline, withNativeTimeline } from '../ui/native-timeline';
 import { PreviewHistory } from './history';
 import { bakeSamples, type BoneSample, type BakeSample, type BakeOptions, type BakedAnimation } from './bake';
+import { isBakedGroup } from './baked-geometry';
+import { encodePhysicsGif, validateGifOptions, type GifExportOptions } from './gif-export';
 
 function saveMeshPose(mesh: THREE.Object3D) {
   return { mesh, position: mesh.position.clone(), quaternion: mesh.quaternion.clone(),
@@ -46,14 +48,15 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   onMount(ctx: Parameters<IPhysicsPreviewHook['onMount']>[0]): void {
     this.mounts.add(ctx.target);
     this.display = ctx.display;
-    if (ctx.target === 'modal_window' && ctx.container && !this.modal) {
+    if (ctx.target === 'modal_window' && ctx.container) {
       ctx.container.replaceChildren();
-      this.modal = new Preview({ id: 'simple_physics_preview' });
+      const created = !this.modal;
+      this.modal ??= new Preview({ id: 'simple_physics_preview' });
       ctx.container.appendChild(this.modal.node);
       this.modal.node.style.width = '100%';
       this.modal.node.style.height = '100%';
-      this.modal.loadAnglePreset({ position: [-48, 32, -48], target: [0, 12, 0], projection: 'perspective' });
-      this.modal.resize(ctx.container.clientWidth, ctx.container.clientHeight);
+      if (created) this.modal.loadAnglePreset({ position: [-48, 32, -48], target: [0, 12, 0], projection: 'perspective' });
+      this.onResize('modal_window', ctx.container.clientWidth, ctx.container.clientHeight);
     }
     this.editor.mount(ctx.display);
   }
@@ -66,7 +69,10 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     }
   }
   onResize(target: PreviewMountTarget, width: number, height: number): void {
-    if (target === 'modal_window') this.modal?.resize(Math.max(1, width), Math.max(1, height));
+    if (target === 'modal_window' && width > 0 && height > 0 && this.modal) {
+      this.modal.resize(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
+      this.modal.render();
+    }
   }
   onPlaybackChange(state: string): void {
     if(state==='playing'&&this.baking)throw new Error('正在烘焙，请等待完成后播放。');
@@ -134,9 +140,10 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     if(physicsStore.state.pointEdit.active)physicsStore.stopPointEdit();
     if (this.state) return;
     if (!Project || !physicsStore.state.supportedFormat) throw new Error('请先打开 Bedrock 版实体项目。');
-    const scene = currentScene(), groups = Group.all.slice(), root = Project.model_3d;
+    const scene = currentScene(), groups = Group.all.filter(group=>!isBakedGroup(group)), root = Project.model_3d;
     if (!root) throw new Error('3D 预览视口尚未就绪。');
-    const saved = [root,...groups.map(group=>group.mesh)].map(saveMeshPose);
+    // Animator.preview also touches native baked groups, even though they are not solver input.
+    const saved = [root,...Group.all.map(group=>group.mesh)].map(saveMeshPose);
     const cubes = Cube.all.map(c => ({ mesh: c.mesh, visible: c.mesh.visible }));
     const originalTime=Timeline.time;
     try {
@@ -228,6 +235,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       positions.needsUpdate = true; this.debug.geometry.computeBoundingSphere();
     }
     this.applyDisplay();
+    if (!this.baking) this.modal?.render();
   }
   onReset(): void {
     this.seekVersion++;this.history.clear();this.impulses=[];
@@ -247,7 +255,9 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     }
     this.editor.refresh();
   }
-  onDisplayOptionsChange(display: PreviewDisplayOptions): void { this.display = display; this.applyDisplay(); }
+  onDisplayOptionsChange(display: PreviewDisplayOptions): void {
+    this.display = display; this.applyDisplay(); this.modal?.render();
+  }
   private applyDisplay(): void {
     if (!this.display) return;
     if (this.debug) this.debug.visible = this.display.showDebugVectors;
@@ -257,6 +267,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     if (this.state) {
       const scene=this.state.scene;
       for (const cube of Cube.all) if (cube.mesh) cube.mesh.visible = this.display.showModelMesh && cube.visibility &&
+        !(cube.parent instanceof Group&&isBakedGroup(cube.parent)) &&
         !(isDeformable(scene)&&cube.parent instanceof Group&&scene.hiddenBones.has(cube.parent.name));
       if(this.state.generated){
         this.state.generated.container.visible=this.display.showModelMesh;
@@ -344,6 +355,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     const scene=this.state.scene;
     return {...bakeSamples(scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false}),
       sourceGeometry:isDeformable(scene)?scene.sourceGeometry:scene.geometry,
+      cubeSources:isDeformable(scene)?Object.fromEntries(scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
       physicsBones:this.state.simulation.transforms().map((b:any)=>b.bone)};
   }
   referencePoints(groupUuid:string){
@@ -387,10 +399,96 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       }
       return {...bakeSamples(state.scene.geometry,samples,options),
         sourceGeometry:isDeformable(state.scene)?state.scene.sourceGeometry:state.scene.geometry,
+        cubeSources:isDeformable(state.scene)?Object.fromEntries(state.scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
         physicsBones:simulation.transforms().map((b:any)=>b.bone)};
     }finally{
       this.baking=false;Blockbench.setProgress(0);
       if(this.state===state&&Project===project){state.animationTime=previousTime;this.sampleAnimation();this.draw();}
+    }
+  }
+  async exportGif(options: GifExportOptions): Promise<void> {
+    validateGifOptions(options);
+    if (this.baking) throw new Error('正在烘焙或录制，请等待完成。');
+    const project = Project, previousState = this.state;
+    const previousPlayback = physicsStore.state.preview.playback;
+    const previousTime = Timeline.time, nativePlaying = Timeline.playing;
+    const previousElapsed = physicsStore.state.preview.elapsedTime;
+    const previousDisplay = this.display;
+    const viewport = this.modal ?? (typeof main_preview === 'undefined' ? null : main_preview);
+    if (!viewport) throw new Error('3D 预览视口尚未就绪。');
+    const controls = viewport.controls, controlsEnabled = controls?.enabled, controlsUpdate = controls?.update;
+    const cameraPoses = [viewport.camPers, viewport.camOrtho].filter(Boolean).map(saveMeshPose);
+    const target = controls?.target?.clone();
+    const generated = this.state?.generated;
+    const meshes = [Project.model_3d, ...Group.all.map(g=>g.mesh), ...Cube.all.map(c=>c.mesh),
+      ...(generated?.groups.map(g=>g.mesh) ?? []),
+      ...(generated ? [generated.container, generated.colliders, generated.pins, generated.subdivisions] : []),
+      ...(this.debug ? [this.debug] : [])].filter(Boolean).map(saveMeshPose);
+    physicsStore.setPlayback('paused');
+    pauseNativeTimeline();
+    this.seekVersion++;
+    physicsStore.cancelPendingSeek(previousElapsed);
+    let state: NonNullable<PhysicsPreview['state']> | null = null;
+    let simulation: NonNullable<PhysicsPreview['state']>['simulation'] | undefined;
+    let animationTime = 0;
+    try {
+      if (controls) { controls.enabled = false; controls.update = () => {}; }
+      this.display = { ...physicsStore.state.preview.display };
+      this.ensureSimulation();
+      state = this.state!;
+      simulation = state.simulation; animationTime = state.animationTime;
+      this.baking = true;
+      state.animationTime = 0; this.sampleAnimation();
+      const poses = capturePose(state.groups, state.root, THREE);
+      state.simulation = isDeformable(state.scene)
+        ? simulateDeformableScene(state.scene, poses) : simulateRigidScene(state.scene, poses);
+      const check = () => {
+        if (Project !== project || this.state !== state ||
+          (viewport !== this.modal && (typeof main_preview === 'undefined' || viewport !== main_preview)))
+          throw new Error('项目、物理设置或预览窗口已改变，录制已取消。');
+      };
+      let step = 0;
+      const content = await encodePhysicsGif(options, viewport, time => {
+        const target = Math.round(time * 60);
+        while (step < target) {
+          state!.animationTime = ++step / 60;
+          this.sampleAnimation();
+          state!.simulation.setPoses(capturePose(state!.groups, state!.root, THREE));
+          state!.simulation.step(1 / 60);
+        }
+        this.draw();
+      }, check);
+      check();
+      Blockbench.export({ resource_id:'simple_physics_gif', type:'GIF', extensions:['gif'],
+        name:options.name, savetype:'buffer', content });
+    } finally {
+      this.baking = false;
+      this.display = previousDisplay;
+      Blockbench.setProgress(0);
+      restoreMeshPoses(cameraPoses);
+      if (controls) {
+        controls.enabled = controlsEnabled;
+        controls.update = controlsUpdate;
+        if (target) controls.target.copy(target);
+      }
+      if (Project === project && this.state === state) {
+        try {
+          if (state && simulation) {
+            state.simulation = simulation; state.animationTime = animationTime;
+            if (previousState) { this.sampleAnimation(); this.draw(); }
+            else this.onReset();
+          }
+        } finally {
+          restoreMeshPoses(meshes);
+          Project.model_3d.updateMatrixWorld(true);
+          withNativeTimeline(()=>{ Timeline.time = previousTime; });
+          physicsStore.cancelPendingSeek(previousElapsed);
+          if (previousPlayback === 'playing') physicsStore.setPlayback('playing');
+          else physicsStore.state.preview.playback = previousPlayback;
+          viewport.render();
+          if (nativePlaying) withNativeTimeline(()=>Timeline.start());
+        }
+      }
     }
   }
   setGizmoMode(mode: 'move' | 'rotate'): void { this.editor.setGizmoMode(mode); }

@@ -1,7 +1,8 @@
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { physicsStore } from '../state/store';
 import { buildBakedFragments, exportFileName, validateExportOptions, zipPack } from '../io/archive';
-import { exportOptions, exportTargetFields } from './package-dialogs';
+import { defaultPhysicsFileName, exportOptions, exportTargetFields } from './package-dialogs';
+import { isBakedGroup, prepareBakedGeometry } from '../runtime/baked-geometry';
 import { formDialog, changeDocument } from './authoring-tools';
 import type { BakedAnimation, BakeOptions } from '../runtime/bake';
 import type { ExportPhysicsOptions } from '../types/physics';
@@ -10,59 +11,71 @@ import type { ExportPhysicsOptions } from '../types/physics';
 export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
   const animation=Animator.selected;
   if(!animation)throw new Error('请先选择要写入的动画。');
-  const groups=new Map(Group.all.map(g=>[g.name,g]));
+  const geometry=prepareBakedGeometry(result),groups=geometry.groups;
   const physical=new Set(result.physicsBones??Object.keys(result.animation.bones));
-  const tracks=Object.entries(result.animation.bones as Record<string,Record<string,any>>)
-    .filter(([name])=>physical.has(name)).map(([name,channels])=>{
-      const group=groups.get(name);
-      if(!group)throw new Error('这个结果含有辅助骨骼，请使用“导出烘焙片段（ZIP）”。');
-      return {name,uuid:group.uuid,channels};
-    });
-  const replaced=tracks.flatMap(({uuid,channels})=>
-    (animation.animators[uuid]?.keyframes??[]).filter(frame=>Object.prototype.hasOwnProperty.call(channels,frame.channel)));
+  const channelsByBone=result.animation.bones as Record<string,Record<string,any>>;
+  // bakeSamples omits identity channels. Old helper keys must not survive a later rest-pose bake.
+  const trackNames=new Set([...Object.keys(channelsByBone),...[...physical].filter(name=>{
+    const group=groups.get(name);return group&&isBakedGroup(group);
+  })]);
+  const tracks=[...trackNames].filter(name=>physical.has(name)).map(name=>[name,channelsByBone[name]??{}] as const);
+  const replaced=tracks.flatMap(([name,channels])=>
+    (animation.animators[groups.get(name)?.uuid??'']?.keyframes??[]).filter(frame=>
+      (groups.has(name)&&isBakedGroup(groups.get(name)!))||Object.prototype.hasOwnProperty.call(channels,frame.channel)));
   physicsStore.resetPreview();
-  Undo.initEdit({animations:[animation],keyframes:replaced});
+  Undo.initEdit({animations:[animation],keyframes:replaced,
+    ...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
   const added:BBKeyframe[]=[];
-  for(const frame of replaced)frame.remove();
-  for(const {name,uuid,channels}of tracks){
-    const animator=animation.animators[uuid]??new BoneAnimator(uuid,animation,name);
-    animation.animators[uuid]=animator;
-    for(const [channel,curve]of Object.entries(channels)){
-      const frames=Array.isArray(curve)?{'0':curve}:curve;
-      for(const [time,values]of Object.entries(frames) as Array<[string,number[]]>)
-        added.push(animator.addKeyframe({channel,time:Number(time),interpolation:'linear',
-          data_points:[{x:values[0],y:values[1],z:values[2]}]}));
+  try {
+    geometry.materialize();
+    for(const frame of replaced)frame.remove();
+    for(const [name,channels]of tracks){
+      const uuid=groups.get(name)!.uuid;
+      const animator=animation.animators[uuid]??new BoneAnimator(uuid,animation,name);
+      animation.animators[uuid]=animator;
+      for(const [channel,curve]of Object.entries(channels)){
+        const frames=Array.isArray(curve)?{'0':curve}:curve;
+        for(const [time,values]of Object.entries(frames) as Array<[string,number[]]>)
+          added.push(animator.addKeyframe({channel,time:Number(time),interpolation:'linear',
+            data_points:[{x:values[0],y:values[1],z:values[2]}]}));
+      }
     }
-  }
-  animation.length=Math.max(animation.length,result.animation.animation_length);
-  animation.snapping=fps;
-  Undo.finishEdit('烘焙物理动画',{animations:[animation],keyframes:added});
+    animation.length=Math.max(animation.length,result.animation.animation_length);
+    animation.snapping=fps;
+    Undo.finishEdit('烘焙物理动画',{animations:[animation],keyframes:added,
+      ...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+  } catch(error) { Undo.cancelEdit(true); throw error; }
   animation.select();
   Blockbench.showQuickMessage(`已写入动画：${animation.name}`,3500);
 }
 
-function addAnimation(result:BakedAnimation,name:string,fps:number){
-  const groups=new Map(Group.all.map(g=>[g.name,g]));
-  if(Object.keys(result.animation.bones).some(b=>!groups.has(b)))
-    throw new Error('这个结果含有导出时生成的辅助骨骼，请使用“导出物理片段（ZIP）”。');
+export function addAnimation(result:BakedAnimation,name:string,fps:number){
+  const geometry=prepareBakedGeometry(result),groups=geometry.groups;
   const AnimationClass=Animation as unknown as typeof BBAnimation;
   const animation=new AnimationClass({name,loop:result.animation.loop===true?'loop':'hold',override:true,
     length:result.animation.animation_length,snapping:fps});
   animation.createUniqueName();
-  // Build the detached animation before starting the editor transaction.
-  for(const [name,channels]of Object.entries(result.animation.bones) as Array<[string,Record<string,any>]>){
-    const animator=new BoneAnimator(groups.get(name)!.uuid,animation,name);
-    animation.animators[animator.uuid]=animator;
-    for(const[channel,curve]of Object.entries(channels)){
-      const frames=Array.isArray(curve)?{'0':curve}:curve;
-      for(const [time,values]of Object.entries(frames) as Array<[string,number[]]>)
-        animator.addKeyframe({channel,time:Number(time),interpolation:'linear',data_points:[{x:values[0],y:values[1],z:values[2]}]});
-    }
-  }
   physicsStore.resetPreview();
-  Undo.initEdit({animations:[]});
-  animation.add(false);animation.select();
-  Undo.finishEdit('烘焙物理动画',{animations:[animation]});
+  // Keep the aspect list live so cancelEdit(true) also removes a partially added animation.
+  const animations:BBAnimation[]=[];
+  Undo.initEdit({animations,...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+  try {
+    geometry.materialize();
+    animations.push(animation);
+    animation.add(false);
+    for(const [name,channels]of Object.entries(result.animation.bones) as Array<[string,Record<string,any>]>){
+      const animator=new BoneAnimator(groups.get(name)!.uuid,animation,name);
+      animation.animators[animator.uuid]=animator;
+      for(const[channel,curve]of Object.entries(channels)){
+        const frames=Array.isArray(curve)?{'0':curve}:curve;
+        for(const [time,values]of Object.entries(frames) as Array<[string,number[]]>)
+          animator.addKeyframe({channel,time:Number(time),interpolation:'linear',data_points:[{x:values[0],y:values[1],z:values[2]}]});
+      }
+    }
+    Undo.finishEdit('烘焙物理动画',{animations,
+      ...(geometry.changed?{outliner:true,elements:geometry.elements}: {})});
+  } catch(error) { Undo.cancelEdit(true); throw error; }
+  animation.select();
   Blockbench.showQuickMessage(`已新增动画：${animation.name}`,3500);
 }
 async function exportBaked(result:BakedAnimation,options:ExportPhysicsOptions){
@@ -99,11 +112,6 @@ function bakeOptions(v:Record<string,any>):BakeOptions{
 const hasFlexibleBodies=()=>Object.values(physicsStore.state.document.groups).some(g=>g.cloth.enabled||g.softBody.enabled);
 
 export function openBakeDialog(currentPose=false){
-  if(hasFlexibleBodies()){
-    Blockbench.showQuickMessage('柔体需要生成辅助骨骼，请导出烘焙片段（ZIP）。',3500);
-    openBakedExportDialog(currentPose);
-    return;
-  }
   const project=physicsStore.getCurrentProjectKey(),hook=getPhysicsPreviewHook();
   const fields=bakeFields(currentPose);
   formDialog(currentPose?'保存当前姿态':'烘焙为动画',{
@@ -141,7 +149,7 @@ export function openBakedExportDialog(currentPose=false){
     return [key,plain];
   }));
   formDialog('导出烘焙片段（ZIP）',{
-    name:{label:'ZIP 文件名',value:currentPose?'physics_pose':'physics_baked'},
+    name:{label:'ZIP 文件名',value:defaultPhysicsFileName()},
     ...targets,...bakeFields(currentPose)
   },v=>{
     if(!currentPose&&!hook.bake||currentPose&&!hook.captureCurrentPose)throw new Error('预览模块尚未就绪。');

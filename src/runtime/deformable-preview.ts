@@ -1,4 +1,5 @@
 import type { DeformableScene } from './deformable-geometry';
+import { isSourceCube } from './baked-geometry';
 
 /** Render-only helpers. Never constructs Group/Cube or touches Project.elements. */
 export class DeformableMesh {
@@ -18,7 +19,7 @@ export class DeformableMesh {
       const uuid=scene.bindings.find(binding=>binding.name===b.name)?.uuid;
       const group=Group.all.find(g=>uuid?g.uuid===uuid:g.name===b.name);
       // Bedrock's codec emits direct exportable Cube children in this order.
-      return [b.name,group?.children.filter(child=>child instanceof Cube&&child.export!==false) as Cube[]??[]];
+      return [b.name,group?.children.filter(child=>child instanceof Cube&&(child.export!==false||isSourceCube(child))) as Cube[]??[]];
     }));
     for(const tile of scene.tiles) {
       let parent:THREE.Object3D=this.container;

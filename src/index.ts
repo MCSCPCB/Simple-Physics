@@ -19,6 +19,7 @@ import { createPhysicsInspectorPanel } from './ui/physics-panel';
 import { closePhysicsPreviewDialog, openPhysicsPreviewDialog } from './ui/preview-dialog';
 import { attachNativeTimeline, pauseNativeTimeline, syncPlayButtonIcon, withNativeTimeline } from './ui/native-timeline';
 import { openBakeDialog, openBakedExportDialog, applyReferenceShape } from './ui/bake-actions';
+import { openGifExportDialog } from './ui/gif-dialog';
 import { runAuthoringTool } from './ui/authoring-tools';
 import { PLUGIN_STYLES } from './ui/styles';
 import { createVirtualObjectsPanel } from './ui/virtual-objects-panel';
@@ -97,6 +98,8 @@ function attachOutlinerToPhysicsMode(): void {
 function registerPluginRuntime(): void {
   track(new Property(ModelProject, 'object', 'simple_physics', { default: {}, exposed: false }));
   track(new Property(Group, 'object', 'simple_physics', { default: {}, exposed: false }));
+  track(new Property(Group, 'boolean', 'simple_physics_baked', { default: false, exposed: false }));
+  track(new Property(Cube, 'boolean', 'simple_physics_source', { default: false, exposed: false }));
   previewRuntime = new PhysicsPreview();
   packageRuntime = new PackageRuntime();
   setPhysicsPreviewHook(previewRuntime);
@@ -314,6 +317,11 @@ function registerPluginRuntime(): void {
       }
     })
   );
+
+  const actionExportGif = track(new Action('simple_physics_export_gif', {
+    name: '导出 GIF...', icon: 'gif_box', category: 'file', plugin: PLUGIN_ID,
+    condition: supportedCondition, click: openGifExportDialog
+  }));
 
   const actionExportPackage = track(
     new Action('simple_physics_export_package', {
@@ -623,6 +631,7 @@ function registerPluginRuntime(): void {
       'simple_physics_menu',
       [
         actionOpenPreview,
+        actionExportGif,
         actionResetSim,
         {
           name: '显示',
@@ -844,15 +853,13 @@ BBPlugin.register(PLUGIN_ID, {
   title: PLUGIN_NAME,
   author: 'Simple Physics',
   icon: 'science',
-  description: '为 Minecraft Bedrock 版实体模型提供刚体、布料、软体、碰撞与力场物理编辑',
+  description: '为 Bedrock 版实体提供刚体、布料与软体物理模拟',
   about: [
-    '为 **Bedrock 版实体**模型添加物理模拟与配置工作流。',
+    '在物理模式中为 **Bedrock 版实体** 配置刚体、布料、软体、碰撞与力场，随时间线实时预览，支持烘焙动画、录制 GIF 及导出资源包片段。',
     '',
-    '### 功能说明',
-    '- **物理模式**：在大纲中选择分组，配置刚体、布料、软体与碰撞属性，并通过时间线实时预览模拟效果。',
-    '- **物理对象**：添加并管理力场、刚体约束与钉固区域。',
-    '- **物理世界**：调整重力、地面与求解器参数。',
-    '- **打开与导出**：使用 Blockbench 原生流程打开模型；在“文件 → 导出 → 导出物理片段...”生成仅含物理新增和必要修改 JSON 代码的 ZIP，供合入已有资源包。'
+    '- **物理属性**：选中分组配置刚体、布料、软体与碰撞参数。',
+    '- **物理对象与世界**：在视口中摆放力场、约束与钉固区域，调整重力与地面。',
+    '- **烘焙与导出**：将模拟结果写入动画、导出 GIF，或生成可合入资源包的 JSON 片段。'
   ].join('\n'),
   version: PLUGIN_VERSION,
   variant: 'both',

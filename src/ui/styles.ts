@@ -521,10 +521,32 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
 }
 
 /* 物理预览窗口 */
+#simple_physics_preview_dialog {
+  min-width: 480px;
+  min-height: 320px;
+}
+
+#simple_physics_preview_dialog .dialog_content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#simple_physics_preview_dialog .dialog_content > div {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .sp_preview_wrap {
   display: flex;
   flex-direction: column;
   height: 520px;
+  flex: 1;
+  min-height: 0;
+  max-height: 100%;
   gap: 8px;
 }
 

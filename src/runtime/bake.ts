@@ -6,6 +6,8 @@ export interface BakedAnimation {
   geometry:Geometry;animation:any;samples:number;keyframes:number;
   /** Kept in memory so fragment exports can omit source animation and geometry. */
   sourceGeometry?:Geometry;physicsBones?:string[];
+  /** Generated bone -> source cube/face material bindings (editor-only). */
+  cubeSources?:Record<string,{bone:string;cube:number;faces:Record<string,string>}>;
 }
 
 /** Error is measured against linear interpolation at every sampled time.

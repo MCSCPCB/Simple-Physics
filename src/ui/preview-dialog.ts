@@ -3,6 +3,7 @@ import { PREVIEW_LAYER_LABELS } from '../presets/physics-presets';
 import { physicsStore } from '../state/store';
 import type { PreviewDisplayOptions } from '../types/physics';
 import { defineVueComponent } from './vue-component';
+import { openGifExportDialog } from './gif-dialog';
 
 const PREVIEW_DIALOG_TEMPLATE = /* html */ `
 <div class="sp_preview_wrap">
@@ -34,6 +35,9 @@ const PREVIEW_DIALOG_TEMPLATE = /* html */ `
     </div>
 
     <div style="display:flex;align-items:center;gap:4px;">
+      <div class="sp_tool_icon" @click="exportGif" title="导出 GIF...">
+        <i class="material-icons">gif_box</i>
+      </div>
       <div class="sp_tool_icon" @click="triggerTest('shake')" title="瞬时抖动（仅预览测试）">
         <i class="material-icons">vibration</i>
       </div>
@@ -59,7 +63,6 @@ const PREVIEW_DIALOG_TEMPLATE = /* html */ `
         >
           <input
             type="checkbox"
-            :title="layerHints[key]"
             :checked="ui.preview.display[key]"
             @change="toggleLayer(key, $event.target.checked)"
           />
@@ -80,6 +83,18 @@ export function openPhysicsPreviewDialog(): void {
     return;
   }
 
+  let mounted = false;
+  let host: HTMLElement | undefined;
+  const resize = () => {
+    if (mounted && host) getPhysicsPreviewHook().onResize('modal_window', host.clientWidth, host.clientHeight);
+  };
+  const unmount = () => {
+    resizeObserver?.disconnect(); resizeObserver = null;
+    if (!mounted) return;
+    mounted = false;
+    physicsStore.state.preview.windowOpen = false;
+    getPhysicsPreviewHook().onUnmount('modal_window');
+  };
   const component = defineVueComponent({
     name: 'simple-physics-preview-window',
     template: PREVIEW_DIALOG_TEMPLATE,
@@ -90,7 +105,8 @@ export function openPhysicsPreviewDialog(): void {
       };
     },
     mounted() {
-      const host = this.$refs.canvasHost as HTMLElement | undefined;
+      host = this.$refs.canvasHost as HTMLElement | undefined;
+      mounted = true;
       physicsStore.state.preview.windowOpen = true;
       getPhysicsPreviewHook().onMount({
         target: 'modal_window',
@@ -98,6 +114,7 @@ export function openPhysicsPreviewDialog(): void {
         display: { ...physicsStore.state.preview.display },
         document: physicsStore.getDocumentSnapshot()
       });
+      this.$nextTick(resize);
 
       if (host && typeof ResizeObserver !== 'undefined') {
         resizeObserver = new ResizeObserver(entries => {
@@ -110,14 +127,10 @@ export function openPhysicsPreviewDialog(): void {
       }
     },
     beforeDestroy() {
-      if (resizeObserver) {
-        resizeObserver.disconnect();
-        resizeObserver = null;
-      }
-      physicsStore.state.preview.windowOpen = false;
-      getPhysicsPreviewHook().onUnmount('modal_window');
+      unmount();
     },
     methods: {
+      exportGif: openGifExportDialog,
       togglePlay() {
         physicsStore.togglePlayPause();
       },
@@ -150,14 +163,13 @@ export function openPhysicsPreviewDialog(): void {
     singleButton: true,
     buttons: ['关闭'],
     component,
+    onOpen() { requestAnimationFrame(resize); },
+    onResize: resize,
     onClose() {
-      if (resizeObserver) {
-        resizeObserver.disconnect();
-        resizeObserver = null;
-      }
-      physicsStore.state.preview.windowOpen = false;
-      getPhysicsPreviewHook().onUnmount('modal_window');
+      unmount();
+      const closed = activePreviewDialog;
       activePreviewDialog = null;
+      closed?.delete();
     }
   });
 

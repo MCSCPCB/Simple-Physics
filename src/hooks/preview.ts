@@ -33,6 +33,7 @@ export interface PreviewMountContext {
  * 由 runtime/preview.ts 实现。播放和单步共享 onAdvance；渲染器不另开求解时钟。
  */
 export interface IPhysicsPreviewHook {
+  exportGif?(options:import('../runtime/gif-export').GifExportOptions):Promise<void>;
   /** 唯一的模拟推进入口：固定时间步，播放与单步共用。 */
   onAdvance(dt: number): void;
   /** Restore/recompute a fixed-step simulation state at the chosen time. */
