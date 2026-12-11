@@ -1,17 +1,29 @@
 import { physicsStore } from '../state/store';
-import type { PreviewDisplayOptions, VirtualPhysicsObject, Vec3 } from '../types/physics';
+import { PHYSICS_MODE_ID } from '../constants';
+import type { PreviewDisplayOptions, VirtualPhysicsObject, Vec3, PinZoneObject, RigidBodyConstraintObject } from '../types/physics';
+import type { Geometry } from './rigid';
 import { currentGeometry } from './blockbench';
 import { rigidCollisionShapes, animatedCollisionShapes, physicsBoneOwners } from './collision-shapes';
 import { Overlay } from './ragdoll/blockbench/overlay.js';
-import { displayRotation, quaternionEuler, boneFrames, toLocal } from './ragdoll/rig.js';
+import { displayRotation, quaternionEuler } from './ragdoll/rig.js';
 import { modelRotation } from './ragdoll/core/math.mjs';
 import { createTerrainMesh } from './terrain';
-import { deformableSelectionPoints, type Point } from './deformable-geometry';
+import { getEditableDeformableTopology, editableDeformableTopologySignature, evaluateZoneCoveredKeys,
+  type EditableDeformableTopology, type EditableDeformablePoint } from './deformable-geometry';
 
 type Entry = { object: Pick<VirtualPhysicsObject,'id'|'enabled'|'visible'|'position'|'rotation'> & {kind:VirtualPhysicsObject['kind']|'collider'}; node: THREE.Object3D; groupUuid?:string; updateCollider?:()=>void };
 type Handle = { node: THREE.Object3D; axis: number; rotate: boolean };
 const colors = [0xf06b68, 0x83c868, 0x679de8];
 const radians = Math.PI / 180;
+type PointLayer = {
+  root:THREE.Object3D; topology:EditableDeformableTopology; points:EditableDeformablePoint[];
+  cloud:THREE.Points; hover:THREE.Points; start:THREE.Points; selectedEnds:THREE.Points;
+  manual:THREE.LineSegments; selected:THREE.LineSegments; preview:THREE.Line;
+  seamSignature:string;
+};
+type CoverageLayer = {zone:PinZoneObject;owner:THREE.Object3D;topology:EditableDeformableTopology;cloud:THREE.Points};
+type Relation = {object:RigidBodyConstraintObject;node:THREE.Object3D;lines:THREE.Line[];
+  targets:Array<{mesh:THREE.Object3D;center:THREE.Vector3}|undefined>};
 
 /** Inverse of displayRotation/modelRotation used by the constraint and pin builders. */
 export function objectQuaternion(rotation: Vec3): THREE.Quaternion {
@@ -31,7 +43,9 @@ export function disposeHelper(node: THREE.Object3D): void {
     materials.forEach(material => material?.dispose());
   });
 }
-function line(points: THREE.Vector3[], color: number, segments = false) {
+function line(points:THREE.Vector3[],color:number,segments:true):THREE.LineSegments;
+function line(points:THREE.Vector3[],color:number,segments?:false):THREE.Line;
+function line(points: THREE.Vector3[], color: number, segments = false):THREE.Line|THREE.LineSegments {
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
   const material = new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, opacity: .85 });
   return segments ? new THREE.LineSegments(geometry, material) : new THREE.Line(geometry, material);
@@ -47,20 +61,73 @@ function ring(radius: number, axis: number, color: number, offset = 0) {
 }
 
 /** Editing helpers have their own lifecycle; an incomplete solver setup is still editable. */
+export type ViewportGizmoMode = 'move' | 'rotate';
+
 export class PhysicsViewport {
   private active = false;
+  private gizmoMode: ViewportGizmoMode = 'move';
   private overlay = new Overlay();
   private entries: Entry[] = [];
   private handles: Handle[] = [];
+  private hoveredHandle: Handle | null = null;
   private ground: THREE.GridHelper | THREE.InstancedMesh | null = null;
   private gizmo: THREE.Object3D | null = null;
   private display: PreviewDisplayOptions | null = null;
   private finishDrag: ((cancel?: boolean) => void) | null = null;
   private suppressClick = false;
+  private unbindCamera: (() => void) | null = null;
+  private geometry:Geometry|null=null;
+  private topologyCache=new Map<string,EditableDeformableTopology>();
+  private pointLayer:PointLayer|null=null;
+  private coverage:CoverageLayer[]=[];
+  private relations:Relation[]=[];
+  private statusText='';
 
-  mount(display: PreviewDisplayOptions): void { this.active = true; this.display = display; this.refresh(); }
-  unmount(): void { this.active = false; this.finishDrag?.(true); this.clear(); }
+  setGizmoMode(mode: ViewportGizmoMode): void {
+    if (this.gizmoMode === mode) return;
+    this.gizmoMode = mode;
+    if (this.active) this.refresh();
+  }
+  mount(display: PreviewDisplayOptions): void {
+    this.active = true;
+    this.display = display;
+    this.bindCamera();
+    this.refresh();
+  }
+  unmount(): void {
+    this.active = false;
+    this.finishDrag?.(true);
+    this.unbindCamera?.();
+    this.unbindCamera = null;
+    this.clearHover();
+    this.clear();
+    this.geometry=null;this.topologyCache.clear();
+    physicsStore.stopPointEdit();
+    this.setStatus('');
+  }
+  private bindCamera(): void {
+    if (this.unbindCamera) return;
+    const preview = typeof main_preview !== 'undefined' ? main_preview : undefined;
+    const controls = preview?.controls as { addEventListener?: (t: string, cb: () => void) => void; removeEventListener?: (t: string, cb: () => void) => void } | undefined;
+    const canvas = preview?.canvas;
+    const onCamera = () => { this.updateGizmoScale(); this.updateSpatialRelations(); };
+    const onHover = (e: PointerEvent) => this.updateHover(e);
+    const onLeave = () => this.clearHover();
+    const onKey = (e:KeyboardEvent) => this.keyDown(e);
+    controls?.addEventListener?.('change', onCamera);
+    canvas?.addEventListener('pointermove', onHover);
+    canvas?.addEventListener('pointerleave', onLeave);
+    if(typeof document!=='undefined')document.addEventListener('keydown',onKey,true);
+    this.unbindCamera = () => {
+      controls?.removeEventListener?.('change', onCamera);
+      canvas?.removeEventListener('pointermove', onHover);
+      canvas?.removeEventListener('pointerleave', onLeave);
+      if(typeof document!=='undefined')document.removeEventListener('keydown',onKey,true);
+    };
+  }
   private clear(): void {
+    this.clearPointLayer();
+    this.coverage=[];this.relations=[];
     if (this.gizmo) disposeHelper(this.gizmo);
     this.gizmo = null;
     this.overlay.clear();
@@ -76,11 +143,14 @@ export class PhysicsViewport {
   refresh(): void {
     if (!this.active || this.finishDrag) return;
     this.clear();
+    this.geometry=null;
     if (typeof Project === 'undefined' || !Project?.model_3d || !physicsStore.state.supportedFormat) return;
     const doc = physicsStore.state.document, groups = new Map(Group.all.map(g => [g.uuid, g]));
     let geometry;
     try { geometry = currentGeometry(); }
     catch { return; }
+    this.geometry=geometry;
+    for(const uuid of this.topologyCache.keys())if(!doc.groups[uuid]||!groups.has(uuid))this.topologyCache.delete(uuid);
     const ownership=physicsBoneOwners(doc,geometry,Group.all.map(g=>({uuid:g.uuid,name:g.name,path:''})));
     const rigidGeometry={...geometry,bones:geometry.bones.map(b=>{
       const owner=ownership.get(b.name);
@@ -137,7 +207,6 @@ export class PhysicsViewport {
         this.entries.push({object,node,groupUuid:uuid,updateCollider});this.addGizmo(node);
       }
     }
-    const selectedPoints=new Map<string,Point[]>(),frames=boneFrames(geometry);
     for (const object of doc.virtualObjects) {
       const parent = object.parentGroupUuid ? groups.get(object.parentGroupUuid)?.mesh : Project.model_3d;
       if (!parent) continue;
@@ -148,18 +217,12 @@ export class PhysicsViewport {
         for(const group of Object.values(doc.groups)){
           if(!(group.cloth.enabled&&group.cloth.pinZoneIds.includes(object.id)||
             group.softBody.enabled&&group.softBody.pinZoneIds.includes(object.id)))continue;
-          const owner=groups.get(group.groupUuid),bone=geometry.bones.find(b=>b.name===owner?.name);
-          if(!owner||!bone)continue;
-          let points=selectedPoints.get(group.groupUuid);
-          if(!points){
-            try{points=deformableSelectionPoints(group,geometry,physicsStore.getBoneBindings(),doc);}
-            catch{continue;} // An incomplete topology remains editable in the panel.
-            selectedPoints.set(group.groupUuid,points);
-          }
-          const pivot=bone.pivot??[0,0,0],positions=points.filter(p=>keys.has(p.key)).map(p=>{
-            const local=toLocal(frames.get(bone.name),p.rest).map((n:number,i:number)=>n-pivot[i]);
-            return new THREE.Vector3(-local[0],local[1],local[2]);
-          });
+          const owner=groups.get(group.groupUuid);
+          if(!owner?.mesh)continue;
+          let topology:EditableDeformableTopology;
+          try{topology=this.editableTopology(group.groupUuid);}
+          catch{continue;} // An incomplete topology remains editable in the panel.
+          const positions=topology.points.filter(p=>!p.passive&&keys.has(p.key)).map(p=>new THREE.Vector3().fromArray(p.localPos));
           const node=new THREE.Points(new THREE.BufferGeometry().setFromPoints(positions),
             new THREE.PointsMaterial({color,size:chosen ? .8 : .6,depthTest:false,transparent:true,opacity:object.enabled ? .9 : .35}));
           node.renderOrder=14;owner.mesh.add(node);this.entries.push({object,node});
@@ -185,19 +248,57 @@ export class PhysicsViewport {
           if (object.shape === 'capsule') node.add(ring(object.radius, 1, color, object.scale[1] / 2), ring(object.radius, 1, color, -object.scale[1] / 2));
         }
       } else if (object.kind === 'force_field') {
-        node.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 6, color, 1, .5));
-        const radius = object.useMaxDistance ? object.maxDistance : 3;
-        for (let axis = 0; axis < 3; axis++) node.add(ring(Math.max(.1, radius), axis, color));
+        node.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 6, color, 1.1, .55));
+        const radius = Math.max(.2, object.useMaxDistance ? object.maxDistance : 3);
+        if (object.falloffType === 'cone') {
+          const len = Math.max(2, object.useAxialDistance ? object.axialDistance : radius);
+          const coneR = Math.max(.2, Math.tan(Math.min(85, Math.max(1, object.coneAngle)) * radians) * len);
+          node.add(ring(coneR, 2, color, len));
+          for (let i = 0; i < 4; i++) {
+            const a = i * Math.PI / 2;
+            node.add(line([new THREE.Vector3(), new THREE.Vector3(Math.cos(a) * coneR, Math.sin(a) * coneR, len)], color));
+          }
+        } else if (object.falloffType === 'tube') {
+          const halfLen = Math.max(1.5, object.useAxialDistance ? object.axialDistance : 4);
+          node.add(ring(radius, 2, color, halfLen), ring(radius, 2, color, -halfLen));
+          for (let i = 0; i < 4; i++) {
+            const a = i * Math.PI / 2;
+            node.add(line([
+              new THREE.Vector3(Math.cos(a) * radius, Math.sin(a) * radius, -halfLen),
+              new THREE.Vector3(Math.cos(a) * radius, Math.sin(a) * radius, halfLen)
+            ], color));
+          }
+        } else {
+          for (let axis = 0; axis < 3; axis++) node.add(ring(radius, axis, color));
+        }
+        if (object.useMinDistance && object.minDistance > 0) {
+          node.add(ring(Math.max(.1, object.minDistance), 2, 0xffffff));
+        }
       } else {
         for (let axis = 0; axis < 3; axis++) {
           const end = new THREE.Vector3().setComponent(axis, 3);
           node.add(line([end.clone().negate(), end], colors[axis]));
         }
-        const limit = object.angularLimits.y;
-      if (limit.enabled) node.add(line([new THREE.Vector3(), ...Array.from({ length: 33 }, (_, i) => {
-        const a = (limit.lower + (limit.upper - limit.lower) * i / 32) * radians;
-        return new THREE.Vector3(Math.cos(a) * 4, 0, -Math.sin(a) * 4);
-      }), new THREE.Vector3()], color));
+        if (object.constraintType === 'point' && object.angularLimits.x.enabled) {
+          const swing = Math.min(175, Math.max(1, object.angularLimits.x.upper)) * radians;
+          const r = Math.sin(swing) * 4, y = Math.cos(swing) * 4;
+          node.add(ring(Math.max(.1, r), 1, color, y));
+          for (let i = 0; i < 4; i++) {
+            const a = i * Math.PI / 2;
+            node.add(line([new THREE.Vector3(), new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r)], color));
+          }
+        } else if (object.constraintType === 'hinge' && object.angularLimits.y.enabled) {
+          const limit = object.angularLimits.y;
+          node.add(line([new THREE.Vector3(), ...Array.from({ length: 33 }, (_, i) => {
+            const a = (limit.lower + (limit.upper - limit.lower) * i / 32) * radians;
+            return new THREE.Vector3(Math.cos(a) * 4, 0, -Math.sin(a) * 4);
+          }), new THREE.Vector3()], color));
+        } else if (object.constraintType === 'slider' && object.linearLimits.y.enabled) {
+          const lo = object.linearLimits.y.lower, hi = object.linearLimits.y.upper;
+          node.add(line([new THREE.Vector3(0, lo, 0), new THREE.Vector3(0, hi, 0)], color));
+          node.add(line([new THREE.Vector3(-.6, lo, 0), new THREE.Vector3(.6, lo, 0)], color));
+          node.add(line([new THREE.Vector3(-.6, hi, 0), new THREE.Vector3(.6, hi, 0)], color));
+        }
       }
       node.traverse(child => {
         child.renderOrder = 14;
@@ -205,25 +306,366 @@ export class PhysicsViewport {
         for (const m of Array.isArray(material) ? material : material ? [material] : []) { m.depthTest = false; m.transparent = true; m.opacity = object.enabled ? .9 : .35; }
       });
       parent.add(node); this.entries.push({ object, node });
+      if(object.kind==='constraint')this.addRelations(object,node,groups);
+      if(chosen&&object.kind==='pin_zone')this.addZoneCoverage(object,groups);
       if (chosen) this.addGizmo(node);
     }
+    this.pointEditChanged();
+    this.updateSpatialRelations();
     this.setDisplay(this.display ?? physicsStore.state.preview.display);
   }
+
+  private editableTopology(uuid:string):EditableDeformableTopology {
+    if(!this.geometry)throw new Error('模型拓扑尚未载入。');
+    const doc=physicsStore.state.document,bindings=physicsStore.getBoneBindings();
+    const signature=editableDeformableTopologySignature(doc,this.geometry,bindings,uuid);
+    let topology=this.topologyCache.get(uuid);
+    if(topology?.signature!==signature){
+      topology=getEditableDeformableTopology(doc,this.geometry,bindings,uuid);
+      this.topologyCache.set(uuid,topology);
+    }
+    return topology;
+  }
+
+  private pointCloud(count:number,size:number,color?:number):THREE.Points {
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(count*3),3));
+    if(color===undefined)geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(count*3),3));
+    const cloud=new THREE.Points(geometry,new THREE.PointsMaterial({
+      color:color??0xffffff,vertexColors:color===undefined,size,sizeAttenuation:false,
+      depthTest:false,depthWrite:false,transparent:true,opacity:1
+    }));
+    cloud.renderOrder=20;cloud.frustumCulled=false;
+    return cloud;
+  }
+
+  private clearPointLayer():void {
+    if(this.pointLayer)disposeHelper(this.pointLayer.root);
+    this.pointLayer=null;
+  }
+
+  /** Called for transient state changes. Never refresh helpers or invoke the Bedrock codec here. */
+  pointEditChanged():void {
+    if(!this.active)return;
+    const edit=physicsStore.state.pointEdit;
+    if(this.gizmo)this.gizmo.visible=!edit.active;
+    if(!edit.active){
+      this.clearPointLayer();this.setStatus('');
+      if(typeof main_preview!=='undefined'&&main_preview.canvas)main_preview.canvas.style.cursor='';
+      return;
+    }
+    if(this.pointLayer?.topology.ownerUuid!==edit.ownerUuid)this.clearPointLayer();
+    if(!this.pointLayer){
+      const owner=Group.all.find(g=>g.uuid===edit.ownerUuid);
+      if(!owner?.mesh)return;
+      let topology:EditableDeformableTopology;
+      try{topology=this.editableTopology(edit.ownerUuid);}
+      catch(error){this.setStatus(error instanceof Error?error.message:String(error));return;}
+      const points=topology.points.filter(p=>!p.passive),root=new THREE.Object3D();
+      root.name='simple_physics_point_edit';
+      const cloud=this.pointCloud(points.length,7),positions=cloud.geometry.getAttribute('position') as THREE.BufferAttribute;
+      points.forEach((p,i)=>positions.setXYZ(i,...p.localPos));
+      const hover=this.pointCloud(1,15,0xffffff),start=this.pointCloud(1,13,0x4bfff0),selectedEnds=this.pointCloud(2,12,0xffd166);
+      const manual=line([],0xf58bb2,true);
+      (manual.material as THREE.Material).dispose();
+      manual.material=new THREE.LineBasicMaterial({vertexColors:true,depthTest:false,depthWrite:false,transparent:true,opacity:.95});
+      const selected=line([new THREE.Vector3(),new THREE.Vector3()],0xffd166,true);
+      (selected.material as THREE.LineBasicMaterial).linewidth=3;
+      const dashed=(pairs:Array<{a:string;b:string}>,color:number,opacity:number)=>{
+        const byKey=new Map(points.map(p=>[p.key,p]));
+        const vertices=pairs.flatMap(pair=>{
+          const a=byKey.get(pair.a),b=byKey.get(pair.b);
+          return a&&b?[new THREE.Vector3().fromArray(a.localPos),new THREE.Vector3().fromArray(b.localPos)]:[];
+        });
+        const result=new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(vertices),
+          new THREE.LineDashedMaterial({color,dashSize:.3,gapSize:.2,depthTest:false,depthWrite:false,transparent:true,opacity}));
+        result.computeLineDistances();return result;
+      };
+      const auto=dashed(topology.autoSeams,0x77aaa9,.45);
+      // Automatic stitches often have exactly coincident endpoints. A muted halo
+      // keeps those zero-length links visible without pretending they are manual seams.
+      const autoKeys=new Set(topology.autoSeams.flatMap(s=>[s.a,s.b]));
+      const autoPoints=points.filter(p=>autoKeys.has(p.key)),autoMarkers=this.pointCloud(autoPoints.length,11,0x77aaa9);
+      this.setMarker(autoMarkers,autoPoints);
+      (autoMarkers.material as THREE.PointsMaterial).opacity=.45;
+      const preview=dashed([{a:points[0]?.key??'',b:points[0]?.key??''}],0x4bfff0,.95);
+      root.add(auto,autoMarkers,manual,selected,preview,cloud,start,selectedEnds,hover);
+      root.traverse(n=>{n.renderOrder=20;n.frustumCulled=false;});
+      auto.renderOrder=18;manual.renderOrder=18;autoMarkers.renderOrder=19;
+      selected.renderOrder=21;preview.renderOrder=21;
+      start.renderOrder=22;selectedEnds.renderOrder=22;hover.renderOrder=23;
+      owner.mesh.add(root);
+      this.pointLayer={root,topology,points,cloud,hover,start,selectedEnds,manual,selected,preview,seamSignature:''};
+    }
+    this.updatePointHighlights();
+  }
+
+  private setMarker(marker:THREE.Points,points:EditableDeformablePoint[]):void {
+    marker.visible=points.length>0;
+    const attribute=marker.geometry.getAttribute('position') as THREE.BufferAttribute;
+    points.forEach((p,i)=>attribute.setXYZ(i,...p.localPos));
+    attribute.needsUpdate=true;
+    marker.geometry.setDrawRange(0,points.length);
+  }
+
+  private updatePointHighlights():void {
+    const layer=this.pointLayer;if(!layer)return;
+    const edit=physicsStore.state.pointEdit,keys=new Set(edit.selectedKeys),byKey=new Map(layer.points.map(p=>[p.key,p]));
+    const colors=layer.cloud.geometry.getAttribute('color') as THREE.BufferAttribute,color=new THREE.Color();
+    layer.points.forEach((p,i)=>{
+      color.setHex(p.key===edit.hoveredKey?0xffffff:p.key===edit.seamStartKey?0x4bfff0:keys.has(p.key)?0xffc44d:0xb6dfff);
+      colors.setXYZ(i,color.r,color.g,color.b);
+    });
+    colors.needsUpdate=true;
+    const hovered=edit.hoveredKey?byKey.get(edit.hoveredKey):undefined,start=edit.seamStartKey?byKey.get(edit.seamStartKey):undefined;
+    this.setMarker(layer.hover,hovered?[hovered]:[]);this.setMarker(layer.start,start?[start]:[]);
+    const seams=physicsStore.state.document.groups[edit.ownerUuid]?.seams??[];
+    const signature=JSON.stringify(seams);
+    if(signature!==layer.seamSignature){
+      layer.seamSignature=signature;
+      const positions:number[]=[],values:number[]=[];
+      for(const seam of seams){
+        const a=byKey.get(seam.a),b=byKey.get(seam.b);if(!a||!b)continue;
+        positions.push(...a.localPos,...b.localPos);
+        color.setHex(0xf58bb2);values.push(color.r,color.g,color.b,color.r,color.g,color.b);
+      }
+      layer.manual.geometry.dispose();
+      layer.manual.geometry=new THREE.BufferGeometry();
+      layer.manual.geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(positions),3));
+      layer.manual.geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(values),3));
+    }
+    const seam=edit.selectedSeamIndex===null?undefined:seams[edit.selectedSeamIndex];
+    const a=seam?byKey.get(seam.a):undefined,b=seam?byKey.get(seam.b):undefined;
+    this.setMarker(layer.selectedEnds,a&&b?[a,b]:[]);
+    this.updateSegment(layer.selected,a,b);
+    this.updateSegment(layer.preview,start,hovered&&hovered!==start?hovered:undefined,true);
+    const detail=hovered?`点 ${hovered.key} | ${hovered.sourceBone}`:'';
+    const spacing=start&&hovered?` | 参考间距 ${Math.hypot(...start.rest.map((n,i)=>n-hovered.rest[i])).toFixed(3)}`:'';
+    this.setStatus(edit.mode==='seams'
+      ?`${detail}${spacing}${detail?' | ':''}${start?'已选起点 A，点击终点创建连接，Esc 取消':seam?'已选手动连接，Delete 删除':'点击网格点选择起点 A；点击连接可选择；Esc 退出'}`
+      :`${detail}${detail?' | ':''}已选 ${edit.selectedKeys.length} 点；Shift 单击增减，Esc 退出`);
+  }
+
+  private updateSegment(node:THREE.Line,a?:EditableDeformablePoint,b?:EditableDeformablePoint,dashed=false):void {
+    node.visible=Boolean(a&&b);if(!a||!b)return;
+    const positions=node.geometry.getAttribute('position') as THREE.BufferAttribute;
+    positions.setXYZ(0,...a.localPos);positions.setXYZ(1,...b.localPos);positions.needsUpdate=true;
+    if(dashed){
+      let distances=node.geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
+      if(!distances){distances=new THREE.BufferAttribute(new Float32Array(2),1);node.geometry.setAttribute('lineDistance',distances);}
+      distances.setX(0,0);distances.setX(1,Math.hypot(...a.localPos.map((n,i)=>n-b.localPos[i])));distances.needsUpdate=true;
+    }
+  }
+
+  private setStatus(text:string):void {
+    if(this.statusText===text)return;
+    this.statusText=text;
+    if(typeof Blockbench!=='undefined'&&typeof Blockbench.setStatusBarText==='function')Blockbench.setStatusBarText(text||undefined);
+  }
+
+  private projectedPoints(event:MouseEvent):Array<{point:EditableDeformablePoint;x:number;y:number;depth:number;distance:number;rayDistance:number}> {
+    const layer=this.pointLayer;if(!layer||typeof main_preview==='undefined')return [];
+    const preview=main_preview,rect=preview.canvas.getBoundingClientRect();
+    Project.model_3d.updateMatrixWorld(true);
+    preview.camera.updateMatrixWorld(true);
+    const ray=this.ray(preview,event).ray;
+    return layer.points.flatMap(point=>{
+      const world=new THREE.Vector3().fromArray(point.localPos).applyMatrix4(layer.root.matrixWorld);
+      const screen=world.clone().project(preview.camera);
+      if(screen.z< -1||screen.z>1)return [];
+      const x=rect.left+(screen.x+1)*rect.width/2,y=rect.top+(1-screen.y)*rect.height/2;
+      return [{point,x,y,depth:world.distanceToSquared(ray.origin),distance:Math.hypot(x-event.clientX,y-event.clientY),
+        rayDistance:ray.distanceToPoint(world)}];
+    });
+  }
+
+  private pickPoint(event:MouseEvent):EditableDeformablePoint|null {
+    const hits=this.projectedPoints(event).filter(p=>p.distance<=14);
+    hits.sort((a,b)=>Math.abs(a.distance-b.distance)>.75?a.distance-b.distance:
+      Math.abs(a.rayDistance-b.rayDistance)>1e-5?a.rayDistance-b.rayDistance:a.depth-b.depth);
+    return hits[0]?.point??null;
+  }
+
+  private pickSeam(event:MouseEvent):number|null {
+    const projected=new Map(this.projectedPoints(event).map(p=>[p.point.key,p]));
+    const seams=physicsStore.state.document.groups[physicsStore.state.pointEdit.ownerUuid]?.seams??[];
+    let selected:number|null=null,best=8,front=Infinity;
+    seams.forEach((seam,index)=>{
+      const a=projected.get(seam.a),b=projected.get(seam.b);if(!a||!b)return;
+      const dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy;
+      const t=length?Math.max(0,Math.min(1,((event.clientX-a.x)*dx+(event.clientY-a.y)*dy)/length)):0;
+      const distance=Math.hypot(event.clientX-a.x-t*dx,event.clientY-a.y-t*dy),depth=a.depth+(b.depth-a.depth)*t;
+      if(distance<best||distance===best&&depth<front){selected=index;best=distance;front=depth;}
+    });
+    return selected;
+  }
+
+  private pointClick(event:MouseEvent):void {
+    const edit=physicsStore.state.pointEdit,point=this.pickPoint(event);
+    if(edit.mode==='weights'){
+      physicsStore.togglePointSelection(point?.key??'',event.shiftKey);
+    }else if(point){
+      physicsStore.selectSeam(null);
+      if(!edit.seamStartKey)physicsStore.setSeamStart(point.key);
+      else if(edit.seamStartKey!==point.key){
+        const result=physicsStore.addSeamBetween(edit.ownerUuid,edit.seamStartKey,point.key,
+          edit.draftSeamLength,edit.draftSeamStiffness,edit.draftSeamDamping);
+        if(!result.ok)this.setStatus(result.message??'无法创建连接。');
+      }
+    }else{
+      const seam=this.pickSeam(event);
+      physicsStore.setSeamStart(null);physicsStore.selectSeam(seam);
+    }
+    event.preventDefault();event.stopPropagation();
+  }
+
+  hover(event:PointerEvent):void { this.updateHover(event); }
+
+  keyDown(event:KeyboardEvent):boolean {
+    if(event.defaultPrevented||!this.active||!physicsStore.state.pointEdit.active||event.key!=='Escape')return false;
+    const target=event.target as HTMLElement|null;
+    if(target?.isContentEditable||['INPUT','TEXTAREA','SELECT'].includes(target?.tagName??''))return false;
+    const edit=physicsStore.state.pointEdit;
+    if(edit.mode==='seams'&&edit.seamStartKey)physicsStore.setSeamStart(null);
+    else physicsStore.stopPointEdit();
+    event.preventDefault();event.stopPropagation();return true;
+  }
+
+  private addZoneCoverage(zone:PinZoneObject,groups:Map<string,Group>):void {
+    for(const config of Object.values(physicsStore.state.document.groups)){
+      if(!(config.cloth.enabled&&config.cloth.pinZoneIds.includes(zone.id)||
+        config.softBody.enabled&&config.softBody.pinZoneIds.includes(zone.id)))continue;
+      const owner=groups.get(config.groupUuid)?.mesh;if(!owner)continue;
+      let topology:EditableDeformableTopology;
+      try{topology=this.editableTopology(config.groupUuid);}catch{continue;}
+      const cloud=this.pointCloud(topology.points.length,9);
+      owner.add(cloud);this.entries.push({object:zone,node:cloud});
+      this.coverage.push({zone,owner,topology,cloud});
+    }
+  }
+
+  private addRelations(object:RigidBodyConstraintObject,node:THREE.Object3D,groups:Map<string,Group>):void {
+    Project.model_3d.updateMatrixWorld(true);
+    const targets=[object.objectAUuid,object.objectBUuid].map(uuid=>{
+      const group=groups.get(uuid);if(!group?.mesh)return undefined;
+      const bounds=new THREE.Box3(),inverse=new THREE.Matrix4().copy(group.mesh.matrixWorld).invert();
+      const visit=(g:Group)=>{
+        for(const child of g.children){
+          if(child instanceof Cube&&child.mesh?.geometry){
+            const geometry=child.mesh.geometry;if(!geometry.boundingBox)geometry.computeBoundingBox();
+            if(geometry.boundingBox)bounds.union(geometry.boundingBox.clone().applyMatrix4(
+              new THREE.Matrix4().multiplyMatrices(inverse,child.mesh.matrixWorld)));
+          }else if(child instanceof Group){
+            const cfg=physicsStore.state.document.groups[child.uuid];
+            if(!cfg||!cfg.rigidBody.enabled&&!cfg.cloth.enabled&&!cfg.softBody.enabled)visit(child);
+          }
+        }
+      };
+      visit(group);
+      return {mesh:group.mesh,center:bounds.isEmpty()?new THREE.Vector3():bounds.getCenter(new THREE.Vector3())};
+    });
+    const lines=[0x7abaff,0xf2a283].map(color=>{
+      const result=line([new THREE.Vector3(),new THREE.Vector3()],color);
+      (result.material as THREE.LineBasicMaterial).opacity=.55;
+      result.frustumCulled=false;result.renderOrder=13;node.add(result);return result;
+    });
+    this.relations.push({object,node,lines,targets});
+  }
+
+  /** Reuses buffers during gizmo drags and simulation frames; never exports/rebuilds topology. */
+  updateSpatialRelations():void {
+    if(!this.coverage.length&&!this.relations.length)return;
+    Project.model_3d.updateMatrixWorld(true);
+    for(const relation of this.relations){
+      relation.lines.forEach((line,i)=>{
+        const target=relation.targets[i];line.visible=Boolean(target);if(!target)return;
+        const end=relation.node.worldToLocal(target.mesh.localToWorld(target.center.clone()));
+        const positions=line.geometry.getAttribute('position') as THREE.BufferAttribute;
+        positions.setXYZ(1,end.x,end.y,end.z);positions.needsUpdate=true;
+      });
+    }
+    for(const {zone,owner,topology,cloud} of this.coverage){
+      const parent=zone.parentGroupUuid?Group.all.find(g=>g.uuid===zone.parentGroupUuid)?.mesh:Project.model_3d;
+      if(!parent){cloud.geometry.setDrawRange(0,0);continue;}
+      const matrix=new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(owner.matrixWorld);
+      const covered=new Map(evaluateZoneCoveredKeys(zone,topology.points,matrix).map(p=>[p.key,p.weight]));
+      const positions=cloud.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const colors=cloud.geometry.getAttribute('color') as THREE.BufferAttribute;
+      let index=0;
+      for(const point of topology.points){
+        const weight=covered.get(point.key);if(weight===undefined)continue;
+        positions.setXYZ(index,...point.localPos);
+        const color=new THREE.Color(0x635777).lerp(new THREE.Color(0xffd166),Math.max(0,Math.min(1,weight)));
+        colors.setXYZ(index++,color.r,color.g,color.b);
+      }
+      positions.needsUpdate=true;colors.needsUpdate=true;cloud.geometry.setDrawRange(0,index);
+    }
+  }
+
   private addGizmo(target: THREE.Object3D): void {
     const root = this.gizmo = new THREE.Object3D();
     target.add(root);
+    const isRotate = this.gizmoMode === 'rotate';
     for (let axis = 0; axis < 3; axis++) {
-      const end = new THREE.Vector3().setComponent(axis, 7);
-      const arrow = new THREE.ArrowHelper(end.clone().normalize(), new THREE.Vector3(), 7, colors[axis], 1.2, .6);
-      const circle = ring(5, axis, colors[axis]);
-      root.add(arrow, circle);
-      this.handles.push({ node: arrow, axis, rotate: false }, { node: circle, axis, rotate: true });
+      if (isRotate) {
+        const circle = ring(4.5, axis, colors[axis]);
+        root.add(circle);
+        this.handles.push({ node: circle, axis, rotate: true });
+      } else {
+        const dir = new THREE.Vector3().setComponent(axis, 1);
+        const arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(), 6, colors[axis], 1.3, .55);
+        root.add(arrow);
+        this.handles.push({ node: arrow, axis, rotate: false });
+      }
     }
     root.traverse(child => {
       child.renderOrder = 20;
       const material = (child as THREE.Mesh).material;
       for (const m of Array.isArray(material) ? material : material ? [material] : []) m.depthTest = false;
     });
+    this.updateGizmoScale();
+  }
+  private updateGizmoScale(): void {
+    if (!this.gizmo || typeof main_preview === 'undefined' || typeof main_preview.calculateControlScale !== 'function') return;
+    const worldPos = this.gizmo.getWorldPosition(new THREE.Vector3());
+    const s = Math.max(.35, main_preview.calculateControlScale(worldPos) * .75);
+    this.gizmo.scale.setScalar(s);
+  }
+  private setHandleColor(handle: Handle, color: number): void {
+    handle.node.traverse(child => {
+      const material = (child as THREE.Mesh).material;
+      for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+        if ('color' in m && m.color && typeof (m.color as THREE.Color).setHex === 'function') {
+          (m.color as THREE.Color).setHex(color);
+        }
+      }
+    });
+  }
+  private clearHover(): void {
+    if(physicsStore.state.pointEdit.active)physicsStore.setHoveredPoint(null);
+    if (this.hoveredHandle) {
+      this.setHandleColor(this.hoveredHandle, colors[this.hoveredHandle.axis]);
+      this.hoveredHandle = null;
+    }
+    if (typeof main_preview !== 'undefined' && main_preview.canvas) {
+      main_preview.canvas.style.cursor = '';
+    }
+  }
+  private updateHover(event: PointerEvent): void {
+    if(this.active&&!this.finishDrag&&physicsStore.state.pointEdit.active){
+      const point=this.pickPoint(event);
+      physicsStore.setHoveredPoint(point?.key??null);
+      if(typeof main_preview!=='undefined'&&main_preview.canvas)main_preview.canvas.style.cursor=point?'crosshair':'';
+      return;
+    }
+    if (!this.active || this.finishDrag || !this.handles.length || typeof main_preview === 'undefined') return;
+    const hit = this.handles.map(h => ({ h, hit: this.ray(main_preview, event).intersectObject(h.node, true)[0] }))
+      .filter(item => item.hit).sort((a, b) => a.hit!.distance - b.hit!.distance)[0]?.h ?? null;
+    if (hit === this.hoveredHandle) return;
+    if (this.hoveredHandle) this.setHandleColor(this.hoveredHandle, colors[this.hoveredHandle.axis]);
+    this.hoveredHandle = hit;
+    if (hit) this.setHandleColor(hit, 0xffffff);
+    if (main_preview.canvas) main_preview.canvas.style.cursor = hit ? 'pointer' : '';
   }
   setDisplay(display: PreviewDisplayOptions): void {
     this.display = display;
@@ -239,11 +681,34 @@ export class PhysicsViewport {
     const rect = preview.canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2), preview.camera);
     ray.params.Line = { threshold: Math.max(.15, preview.calculateControlScale(new THREE.Vector3()) * .15) };
+    ray.params.Points = { threshold: Math.max(.15, preview.calculateControlScale(new THREE.Vector3()) * .15) };
     return ray;
+  }
+  contextMenu(event: MouseEvent): boolean {
+    if(!this.active||typeof Modes==='undefined'||Modes.id!==PHYSICS_MODE_ID||
+      typeof main_preview==='undefined'||!main_preview.canvas)return false;
+    Project.model_3d.updateMatrixWorld(true);
+    const ray=this.ray(main_preview,event);
+    const entry=this.entries.filter(e=>!e.groupUuid&&e.node.visible)
+      .map(e=>({entry:e,hit:ray.intersectObject(e.node,true)[0]}))
+      .filter(e=>e.hit).sort((a,b)=>a.hit!.distance-b.hit!.distance)[0]?.entry;
+    if(!entry)return false;
+    const object=entry.object,id=object.id;
+    physicsStore.selectVirtualObject(id);
+    event.preventDefault();event.stopPropagation();
+    new Menu([
+      {name:'复制',icon:'content_copy',click:()=>physicsStore.duplicateVirtualObject(id)},
+      {name:object.visible?'隐藏':'显示',icon:object.visible?'visibility_off':'visibility',
+        click:()=>physicsStore.toggleVirtualObjectVisibility(id)},
+      '_',
+      {name:'删除',icon:'delete',click:()=>physicsStore.deleteVirtualObject(id)}
+    ]).open(event);
+    return true;
   }
   click(event: MouseEvent, pickedElement?: OutlinerElement): void {
     if (this.suppressClick) { this.suppressClick = false; event.preventDefault(); return; }
     if (!this.active || event.button !== 0 || this.finishDrag) return;
+    if(physicsStore.state.pointEdit.active){this.pointClick(event);return;}
     const preview = main_preview, ray = this.ray(preview, event);
     Project.model_3d.updateMatrixWorld(true);
     const rect = preview.canvas.getBoundingClientRect();
@@ -281,6 +746,8 @@ export class PhysicsViewport {
   }
   pointerDown(event: PointerEvent): boolean {
     if (!this.active || event.button !== 0 || this.finishDrag) return false;
+    // Point clicks are routed by click(); never begin a V/R drag while editing points.
+    if(physicsStore.state.pointEdit.active)return false;
     const preview = main_preview, entry = this.entries.find(e => e.node.visible&&(e.groupUuid
       ?!physicsStore.state.selectedVirtualId&&e.groupUuid===physicsStore.state.selectedGroupUuid:e.object.id===physicsStore.state.selectedVirtualId));
     if (!entry) return false;
@@ -313,19 +780,29 @@ export class PhysicsViewport {
       const p = this.ray(preview, e).ray.intersectPlane(plane, new THREE.Vector3());
       if (!p) return;
       moved = true;
+      const axisLabel = ['X', 'Y', 'Z'][handle.axis];
       if (handle.rotate) {
         const a = start.clone().sub(origin).normalize(), b = p.sub(origin).normalize();
-        let angle = Math.atan2(axis.dot(a.clone().cross(b)), a.dot(b));
-        if (e.shiftKey) angle = Math.round(angle / (5 * radians)) * 5 * radians;
-        node.quaternion.copy(initialQ).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3().setComponent(handle.axis, 1), angle));
+        let deg = Math.atan2(axis.dot(a.clone().cross(b)), a.dot(b)) / radians;
+        const snapDeg = e.shiftKey && e.ctrlKey ? 0.25 : e.ctrlKey ? 1 : e.shiftKey ? 15 : 0;
+        if (snapDeg > 0) deg = Math.round(deg / snapDeg) * snapDeg;
+        node.quaternion.copy(initialQ).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3().setComponent(handle.axis, 1), deg * radians));
         object.rotation = objectRotation(node.quaternion);
+        if (typeof Blockbench !== 'undefined' && typeof Blockbench.setStatusBarText === 'function') {
+          Blockbench.setStatusBarText(`旋转 ${axisLabel}: ${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`);
+        }
       } else {
         let delta = p.sub(start).dot(axis);
-        if (e.shiftKey) delta = Math.round(delta * 2) / 2;
+        const gridStep = typeof canvasGridSize === 'function' ? canvasGridSize(e.shiftKey, e.ctrlKey) : (e.shiftKey ? 0.25 : 1);
+        if (gridStep > 0) delta = Math.round(delta / gridStep) * gridStep;
         node.position.copy(origin).addScaledVector(axis, delta).applyMatrix4(parentInverse);
         object.position = node.position.toArray() as Vec3;
+        if (typeof Blockbench !== 'undefined' && typeof Blockbench.setStatusBarText === 'function') {
+          Blockbench.setStatusBarText(`移动 ${axisLabel}: ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`);
+        }
       }
       entry.updateCollider?.();
+      this.updateSpatialRelations();
       physicsStore.state.revision++;
       e.preventDefault(); e.stopPropagation();
     };
@@ -336,6 +813,7 @@ export class PhysicsViewport {
       document.removeEventListener('pointermove', move, true); document.removeEventListener('pointerup', up, true);
       document.removeEventListener('keydown', key, true); window.removeEventListener('blur', blur);
       preview.controls.enabled = controlsEnabled; this.finishDrag = null;
+      if (typeof Blockbench !== 'undefined' && typeof Blockbench.setStatusBarText === 'function') Blockbench.setStatusBarText();
       if (cancel || Project !== project) { object.position = startPosition; object.rotation = startRotation; }
       else physicsStore.notifyDocumentChanged();
       if (moved && !cancel) {

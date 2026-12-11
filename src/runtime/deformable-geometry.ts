@@ -1,7 +1,7 @@
 import type { Geometry, RigidScene } from './rigid';
 import type { BoneBinding } from '../state/document';
 import { clone, normalizeDocument } from '../state/document';
-import type { PhysicsProjectDocument, Vec3, GroupPhysicsData } from '../types/physics';
+import type { PhysicsProjectDocument, Vec3, GroupPhysicsData, PinZoneObject } from '../types/physics';
 import { boneFrames, toWorld, toLocal } from './ragdoll/rig.js';
 import { modelRotation, rotate, add, sub } from './ragdoll/core/math.mjs';
 import { validateFields } from './fields';
@@ -52,12 +52,120 @@ export const THIN_SURFACE_THICKNESS = 0.001;
 /** Editor selections reuse the export topology, without compiling any Molang. */
 export function deformableSelectionPoints(group:GroupPhysicsData,source:Geometry,bindings:BoneBinding[],
   ownershipDocument?:PhysicsProjectDocument):Point[] {
+  return editableScene(group,source,bindings,ownershipDocument).points.filter(p=>!p.passive);
+}
+
+function editableScene(group:GroupPhysicsData,source:Geometry,bindings:BoneBinding[],
+  ownershipDocument?:PhysicsProjectDocument):DeformableScene {
   if(!group.cloth.enabled&&!group.softBody.enabled)throw new Error('请先为分组启用布料或软体。');
   const document=createDefaultProjectDocument(),config=clone(group);
   config.rigidBody.enabled=false;config.collision.enabled=false;
   config.cloth.pinZoneIds=[];config.softBody.pinZoneIds=[];config.seams=[];
   document.groups[config.groupUuid]=config;
-  return createDeformableScene(document,source,bindings,{},ownershipDocument).points.filter(p=>!p.passive);
+  return createDeformableScene(document,source,bindings,{},ownershipDocument);
+}
+
+export interface EditableDeformablePoint {
+  key: string;
+  rest: Vec3;
+  localPos: Vec3;
+  sourceBone: string;
+  cubeIndex: number;
+  top: boolean;
+  passive: boolean;
+  currentPin: number;
+}
+export interface EditableDeformableTopology {
+  ownerUuid: string;
+  ownerBoneName: string;
+  signature: string;
+  points: EditableDeformablePoint[];
+  autoSeams: Array<{ a: string; b: string }>;
+}
+
+/** Rest/world Bedrock coordinates -> owner mesh coordinates, including rotated ancestors.
+ * The Bedrock pivot is mirrored together with X (the mesh origin uses Blockbench X). */
+export function deformableOwnerLocalPosition(rest:Vec3,pivot:Vec3,frame?:any):Vec3 {
+  const local=sub(frame?toLocal(frame,rest):rest,pivot);
+  return [-local[0],local[1],local[2]];
+}
+
+/** Cheap cache key: no solver, codec, THREE or document mutation. Excludes selection/weights/seams. */
+export function editableDeformableTopologySignature(document:PhysicsProjectDocument,geometry:Geometry,
+  bindings:BoneBinding[],groupUuid:string):string {
+  const group=document.groups[groupUuid];
+  if(!group)throw new Error('柔体所属分组不存在。');
+  const owners=physicsBoneOwners(document,geometry,bindings);
+  return JSON.stringify([groupUuid,bindings.map(b=>[b.uuid,b.name]),group.cloth.enabled,group.softBody.enabled,
+    group.cloth.planeAxis,group.cloth.subdivisionsU,group.cloth.subdivisionsV,group.softBody.subdivisions,
+    group.referencePoints,geometry.bones.map(b=>[b.name,b.parent,b.pivot,b.rotation,owners.get(b.name)?.groupUuid,
+      owners.get(b.name)?.groupUuid===groupUuid?(b.cubes??[]).map((c:any)=>[c.origin,c.size,c.pivot,c.rotation,c.inflate]):null])]);
+}
+
+/** Shared with the solver. `local` is a Bedrock position relative to the zone's parent pivot. */
+function pinZoneStrength(zone:PinZoneObject,key:string,local:Vec3):number {
+  const center=[-zone.position[0],zone.position[1],zone.position[2]];
+  const r=modelRotation([-zone.rotation[0],-zone.rotation[1],zone.rotation[2]]);
+  const relative=rotate([-r[0],-r[1],-r[2],r[3]],sub(local,center));
+  const d=zone.shape==='sphere'?Math.hypot(...relative)-zone.radius
+    :zone.shape==='capsule'?Math.hypot(relative[0],Math.max(0,Math.abs(relative[1])-zone.scale[1]/2),relative[2])-zone.radius
+    :Math.max(...relative.map((n:number,k:number)=>Math.abs(n)-zone.scale[k]/2));
+  return zone.weight*(zone.pointKeys.length?Number(zone.pointKeys.includes(key))
+    :d<=0?1:Math.max(0,1-d/Math.max(zone.falloff,1e-6)));
+}
+
+/** Matrix maps owner-local positions into the zone parent's Blockbench space.
+ * A callback may supply that space directly. Without either, rest/model space is used.
+ * Pure numeric implementation deliberately needs no THREE globals. */
+export function evaluateZoneCoveredKeys(zone:PinZoneObject,points:ReadonlyArray<EditableDeformablePoint>,
+  ownerMeshMatrixOrLocal?:{elements:ArrayLike<number>}|((point:EditableDeformablePoint)=>Vec3)
+):Array<{key:string;weight:number}> {
+  if(!zone.enabled)return [];
+  return points.flatMap(point=>{
+    if(point.passive)return [];
+    let local:Vec3;
+    if(typeof ownerMeshMatrixOrLocal==='function')local=ownerMeshMatrixOrLocal(point);
+    else if(ownerMeshMatrixOrLocal){
+      const e=ownerMeshMatrixOrLocal.elements,[x,y,z]=point.localPos;
+      const w=1/(e[3]*x+e[7]*y+e[11]*z+e[15]);
+      local=[(e[0]*x+e[4]*y+e[8]*z+e[12])*w,(e[1]*x+e[5]*y+e[9]*z+e[13])*w,
+        (e[2]*x+e[6]*y+e[10]*z+e[14])*w];
+    }else local=[-point.rest[0],point.rest[1],point.rest[2]];
+    const weight=pinZoneStrength(zone,point.key,[-local[0],local[1],local[2]]);
+    return weight>0?[{key:point.key,weight}]:[];
+  });
+}
+
+export function getEditableDeformableTopology(document:PhysicsProjectDocument,geometry:Geometry,
+  bindings:BoneBinding[],groupUuid:string):EditableDeformableTopology {
+  const group=document.groups[groupUuid],name=bindings.find(b=>b.uuid===groupUuid)?.name;
+  const bone=geometry.bones.find(b=>b.name===name);
+  if(!group||!bone)throw new Error('柔体所属分组不存在。');
+  const signature=editableDeformableTopologySignature(document,geometry,bindings,groupUuid);
+  const scene=editableScene(group,geometry,bindings,document),frames=boneFrames(geometry);
+  const owners=physicsBoneOwners(document,geometry,bindings);
+  const cubes=geometry.bones.filter(b=>owners.get(b.name)?.groupUuid===groupUuid)
+    .flatMap(b=>(b.cubes??[]).map(()=>b.name));
+  const points:EditableDeformablePoint[]=scene.points.map(p=>({
+    key:p.key,rest:[...p.rest],localPos:deformableOwnerLocalPosition(p.rest,(bone.pivot??[0,0,0]) as Vec3,frames.get(bone.name)),
+    sourceBone:cubes[Number(p.key.split(':')[0])],cubeIndex:Number(p.key.split(':')[0]),
+    top:Boolean(p.top),passive:Boolean(p.passive),currentPin:p.pin
+  }));
+  const zoneIds=group.cloth.enabled?group.cloth.pinZoneIds:group.softBody.pinZoneIds;
+  for(const zone of document.virtualObjects){
+    if(zone.kind!=='pin_zone'||zone.channel!=='pin'||!zoneIds.includes(zone.id))continue;
+    const parentName=bindings.find(b=>b.uuid===zone.parentGroupUuid)?.name;
+    const parent=geometry.bones.find(b=>b.name===parentName);
+    const weights=new Map(evaluateZoneCoveredKeys(zone,points,p=>parent
+      ?deformableOwnerLocalPosition(p.rest,(parent.pivot??[0,0,0]) as Vec3,frames.get(parent.name))
+      :[-p.rest[0],p.rest[1],p.rest[2]]).map(p=>[p.key,p.weight]));
+    for(const point of points)point.currentPin=Math.max(point.currentPin,weights.get(point.key)??0);
+  }
+  const autoSeams=scene.links.flatMap(link=>{
+    const a=points[link.a],b=points[link.b];
+    return a.cubeIndex!==b.cubeIndex&&link.length===0?[{a:a.key,b:b.key}]:[];
+  });
+  return {ownerUuid:groupUuid,ownerBoneName:bone.name,signature,points,autoSeams};
 }
 
 export function cubeFaces(cube: any, bone: any = {}): Record<string, any> {
@@ -193,15 +301,9 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
         for(const zoneId of sheet?[]:zoneIds) {
           const zone=document.virtualObjects.find(z=>z.kind==='pin_zone'&&z.id===zoneId&&z.enabled);
           if(!zone || zone.kind!=='pin_zone') continue;
-          const parent=names.get(zone.parentGroupUuid), center=[-zone.position[0],zone.position[1],zone.position[2]];
+          const parent=names.get(zone.parentGroupUuid);
           const local=parent?sub(toLocal(frames.get(parent),rest),bones.get(parent)!.pivot??[0,0,0]):rest;
-          const r=modelRotation([-zone.rotation[0],-zone.rotation[1],zone.rotation[2]]);
-          const relative=rotate([-r[0],-r[1],-r[2],r[3]],sub(local,center));
-          const d=zone.shape==='sphere'?Math.hypot(...relative)-zone.radius
-            : zone.shape==='capsule'?Math.hypot(relative[0],Math.max(0,Math.abs(relative[1])-zone.scale[1]/2),relative[2])-zone.radius
-            : Math.max(...relative.map((n:number,k:number)=>Math.abs(n)-zone.scale[k]/2));
-          const strength=zone.weight*(zone.pointKeys.length?Number(zone.pointKeys.includes(pointKey))
-            :d<=0?1:Math.max(0,1-d/Math.max(zone.falloff,1e-6)));
+          const strength=pinZoneStrength(zone,pointKey,local);
           if(zone.channel==='pin'){
             if(strength>pin) {
               pin=strength; target=names.get(zone.followGroupUuid)??parent??bone.name;

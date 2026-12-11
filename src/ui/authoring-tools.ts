@@ -7,7 +7,7 @@ import { rigidCollisionShapes, collisionShapes } from '../runtime/collision-shap
 import { boneFrames, toWorld } from '../runtime/ragdoll/rig.js';
 import type { PhysicsProjectDocument, GroupPhysicsData, PinZoneObject, ParameterTrack } from '../types/physics';
 
-export const weightLabels={pin:'固定／附着',goal:'目标跟随',mass:'质量',stiffness:'刚度',damping:'阻尼'};
+export const weightLabels={pin:'固定',goal:'目标跟随',mass:'质量',stiffness:'刚度',damping:'阻尼'};
 const groupOptions=()=>Object.fromEntries(physicsStore.state.groupsList.map(g=>[g.uuid,g.name]));
 const error=(e:unknown)=>Blockbench.showMessageBox({title:'物理设置',message:String(e),icon:'error'});
 export function changeDocument(change:(document:PhysicsProjectDocument)=>void){
@@ -35,8 +35,6 @@ export function formDialog(title:string,form:Record<string,any>,confirm:(values:
 function meshPoints(group:GroupPhysicsData){
   return deformableSelectionPoints(group,currentGeometry(),physicsStore.getBoneBindings(),physicsStore.state.document);
 }
-const pointOptions=(points:ReturnType<typeof meshPoints>)=>Object.fromEntries(points.map(p=>[p.key,
-  `${p.key}  (${p.rest.map(v=>Number(v.toFixed(2))).join(', ')})`]));
 function attachZone(document:PhysicsProjectDocument,groupId:string,zone:PinZoneObject){
   const group=document.groups[groupId];
   document.virtualObjects.push(zone);
@@ -44,31 +42,14 @@ function attachZone(document:PhysicsProjectDocument,groupId:string,zone:PinZoneO
 }
 export function editPointWeights(zoneId?:string){
   const existing=physicsStore.state.document.virtualObjects.find(v=>v.id===zoneId&&v.kind==='pin_zone') as PinZoneObject|undefined;
+  if(zoneId&&!existing)throw new Error('找不到钉固区域，请重新选择。');
   const owners=existing?Object.values(physicsStore.state.document.groups).filter(g=>
     g.cloth.enabled&&g.cloth.pinZoneIds.includes(existing.id)||g.softBody.enabled&&g.softBody.pinZoneIds.includes(existing.id)):[];
   if(owners.length>1)throw new Error('这个区域同时绑定了多个分组。请先复制区域、分别绑定，再编辑各自的点权重。');
   if(existing&&!owners.length)throw new Error('请先将此区域绑定到一个布料或软体分组。');
-  const group=owners[0]??selected(),points=meshPoints(group);
-  const native=Group.all.find(g=>g.uuid===group.groupUuid);
-  const parent=native?.parent instanceof Group?native.parent.uuid:group.groupUuid;
-  formDialog('点权重（点号随细分网格保存）',{
-    name:{label:'名称',value:existing?.name??'局部权重'},
-    points:{label:'选择网格点',type:'multi_select',options:pointOptions(points),value:existing?.pointKeys??[]},
-    channel:{label:'作用参数',type:'select',options:weightLabels,value:existing?.channel??'pin'},
-    follow:{label:'附着方式',type:'select',options:{bone:'跟随骨骼动画',soft_body:'跟随软体变形（单向）'},value:existing?.followMode??'bone'},
-    target:{label:'目标分组',type:'select',options:groupOptions(),value:existing?.followGroupUuid||parent},
-    weight:{label:'影响权重',type:'number',min:0,max:1,step:.05,value:existing?.weight??1},
-    value:{label:'材质／目标倍率',type:'number',min:0,max:100,step:.1,value:existing?.value??1,
-      description:'固定使用影响权重；其余参数使用倍率。质量倍率必须大于零。'}
-  },v=>{
-    if(!v.points.length)throw new Error('请至少选择一个网格点。');
-    changeDocument(document=>{
-      const zone=existing?document.virtualObjects.find(z=>z.id===existing.id) as PinZoneObject:
-        createPinZoneObject(guid(),v.name,v.target);
-      Object.assign(zone,{name:v.name,channel:v.channel,pointKeys:v.points,followGroupUuid:v.target,followMode:v.follow,weight:v.weight,value:v.value});
-      if(!existing)attachZone(document,group.groupUuid,zone);
-    });
-  });
+  const owner=owners[0]??selected();
+  if(!owner.cloth.enabled&&!owner.softBody.enabled)throw new Error('请先为选中分组启用布料或软体。');
+  physicsStore.startPointWeightEdit(owner.groupUuid,existing?.id??null);
 }
 function topPins(){
   const group=selected(),points=meshPoints(group),native=Group.all.find(g=>g.uuid===group.groupUuid)!;
@@ -80,20 +61,9 @@ function topPins(){
   });
 }
 function seams(){
-  const group=selected(),points=meshPoints(group),options=pointOptions(points);
-  formDialog('连接网格点',{
-    a:{label:'端点 A',type:'select',options,value:points[0]?.key},
-    b:{label:'端点 B',type:'select',options,value:points[1]?.key},
-    length:{label:'目标长度',type:'number',min:-1,step:.1,value:-1,description:'-1 保留参考形状中的间距；0 缝合到一起。'},
-    stiffness:{label:'连接刚度',type:'number',min:0,max:10000,value:50},
-    damping:{label:'连接阻尼',type:'number',min:0,max:10000,value:1},
-    add:{label:'添加连接',type:'checkbox',value:true},
-    remove:{label:'删除已有连接',type:'multi_select',value:[],options:Object.fromEntries(group.seams.map((s,i)=>[String(i),`${s.a} → ${s.b}`]))}
-  },v=>changeDocument(document=>{
-    const g=document.groups[group.groupUuid];
-    g.seams=g.seams.filter((_,i)=>!v.remove.includes(String(i)));
-    if(v.add)g.seams.push({a:v.a,b:v.b,length:v.length,stiffness:v.stiffness,damping:v.damping});
-  }));
+  const group=selected();
+  if(!group.cloth.enabled&&!group.softBody.enabled)throw new Error('请先为选中分组启用布料或软体。');
+  physicsStore.startSeamEdit(group.groupUuid);
 }
 function interactions(){
   const group=selected(),current=group.interactions;
@@ -169,9 +139,9 @@ export function parameterDialog(fieldId?:string){
     property:{label:'参数',type:'select',options:properties,value:property},
     enabled:{label:'启用轨道',type:'checkbox',value:existing?.enabled??true},
     loop:{label:'循环',type:'checkbox',value:existing?.loop??false},
-    frames:{label:'时间（秒）与数值，每行一对',type:'textarea',height:200,value:frameText(existing)},
-    remove:{label:'删除这条轨道',type:'checkbox',value:false},
-    help:{type:'info',text:'时间从本次物理启动时计起。标量使用线性插值，启停和动画驱动使用保持插值。'}
+    frames:{label:'时间（秒）与数值，每行一对',type:'textarea',height:200,value:frameText(existing),
+      description:'时间从本次物理启动时计起；标量线性插值，启停和动画驱动保持插值。'},
+    remove:{label:'删除这条轨道',type:'checkbox',value:false}
   },onFormChange(values){
     if(values.property===last)return;last=values.property as string;
     const track=physicsStore.state.document.tracks.find(t=>t.target===target&&t.property===last);
@@ -231,8 +201,8 @@ function density(){
   const bone=physicsStore.getBoneBindings().find(b=>b.uuid===group.groupUuid)?.name;
   if(!bone)throw new Error('找不到骨骼。');
   formDialog('按模型尺寸估算质量',{
-    density:{label:cloth?'面密度（kg/m²）':'密度（kg/m³）',type:'number',min:.000001,value:cloth ? .25 : 1000},
-    help:{type:'info',text:'使用 16 模型单位／米。复合形状体积相加，重叠体积也会计入；结果仍可手动调整。'}
+    density:{label:cloth?'面密度（kg/m²）':'密度（kg/m³）',type:'number',min:.000001,value:cloth ? .25 : 1000,
+      description:'按 16 模型单位／米估算；复合形状体积相加（含重叠），结果可手动调整。'}
   },v=>changeDocument(document=>{
     const g=document.groups[group.groupUuid];
     if(cloth){

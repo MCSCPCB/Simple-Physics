@@ -3,6 +3,8 @@ import { pauseNativeTimeline, syncPlayButtonIcon } from '../ui/native-timeline';
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { clone, normalizeDocument, type BoneBinding } from './document';
 import { SimulationClock } from './clock';
+import { currentGeometry } from '../runtime/blockbench';
+import { getEditableDeformableTopology, type EditableDeformableTopology } from '../runtime/deformable-geometry';
 import {
   CLOTH_PRESETS,
   COLLISION_PRESETS,
@@ -22,12 +24,40 @@ import type {
   GroupPhysicsComponentType,
   GroupPhysicsData,
   PhysicsProjectDocument,
+  PinZoneObject,
   PreviewDisplayOptions,
   PreviewPlaybackState,
   PreviewSessionState,
   VirtualObjectKind,
   VirtualPhysicsObject
 } from '../types/physics';
+
+export type PinZoneChannel = PinZoneObject['channel'];
+export type PinFollowMode = PinZoneObject['followMode'];
+export interface PointEditSessionState {
+  active: boolean;
+  mode: 'weights' | 'seams';
+  ownerUuid: string;
+  zoneId: string | null;
+  selectedKeys: string[];
+  hoveredKey: string | null;
+  seamStartKey: string | null;
+  selectedSeamIndex: number | null;
+  draftName: string;
+  draftChannel: PinZoneChannel;
+  draftFollowMode: PinFollowMode;
+  draftTargetGroupUuid: string;
+  draftWeight: number;
+  draftMultiplier: number;
+  draftSeamLength: number;
+  draftSeamStiffness: number;
+  draftSeamDamping: number;
+}
+const emptyPointEdit = ():PointEditSessionState => ({
+  active:false,mode:'weights',ownerUuid:'',zoneId:null,selectedKeys:[],hoveredKey:null,seamStartKey:null,
+  selectedSeamIndex:null,draftName:'网格点权重',draftChannel:'pin',draftFollowMode:'bone',draftTargetGroupUuid:'',
+  draftWeight:1,draftMultiplier:1,draftSeamLength:-1,draftSeamStiffness:50,draftSeamDamping:1
+});
 
 export interface GroupSummary {
   uuid: string;
@@ -55,6 +85,8 @@ export interface PhysicsUIState {
   document: PhysicsProjectDocument;
   /** 预览状态与图层规范开关 */
   preview: PreviewSessionState;
+  /** Transient authoring state: never serialized, mirrored to a Group, or included in Undo. */
+  pointEdit: PointEditSessionState;
   /** 面板重渲染版本号 */
   revision: number;
 }
@@ -119,6 +151,8 @@ export class PhysicsStore {
   private undoBefore: PhysicsProjectDocument | null = null;
   private seekVersion=0;
   private seeking=false;
+  private pointEditSignature: string | null = null;
+  private selectedSeamPair: string | null = null;
 
   public state: PhysicsUIState;
 
@@ -131,6 +165,7 @@ export class PhysicsStore {
       activeObjectSection: 'rigid_body',
       groupsList: [],
       document: createDefaultProjectDocument(),
+      pointEdit: emptyPointEdit(),
       preview: {
         playback: 'stopped',
         elapsedTime: 0,
@@ -155,6 +190,7 @@ export class PhysicsStore {
     this.state.supportedFormat = isSupportedProject();
     const key = this.getCurrentProjectKey();
     if (key !== this.selectedProject) {
+      this.stopPointEdit();
       this.resetPreview();
       this.selectedProject = key;
     }
@@ -181,7 +217,7 @@ export class PhysicsStore {
   public releaseProject(projectUuid: string): void {
     this.projectDocs.delete(projectUuid);
     this.committed.delete(projectUuid);
-    if (this.selectedProject === projectUuid) this.resetPreview();
+    if (this.selectedProject === projectUuid) { this.stopPointEdit(); this.resetPreview(); }
   }
 
   public hasProject(key: string): boolean { return this.projectDocs.has(key); }
@@ -203,6 +239,9 @@ export class PhysicsStore {
   public refreshGroupsAndSelection(): void {
     this.state.supportedFormat = isSupportedProject();
     const groups: Group[] = typeof Group !== 'undefined' && Array.isArray(Group.all) ? Group.all : [];
+    const edit=this.state.pointEdit,owner=this.state.document.groups[edit.ownerUuid];
+    if(edit.active&&(!groups.some(g=>g.uuid===edit.ownerUuid)||!owner||!owner.cloth.enabled&&!owner.softBody.enabled||
+      edit.zoneId&&!this.state.document.virtualObjects.some(v=>v.id===edit.zoneId&&v.kind==='pin_zone')))this.stopPointEdit();
 
     // 确定当前选中的组（若选中了组内方块，则自动溯源到其所属父组）
     let activeGroup: Group | undefined = Group.first_selected;
@@ -422,6 +461,168 @@ export class PhysicsStore {
   // 独立虚拟对象 CRUD
   // ============================================================================
 
+  private pointEditChanged(): void { getPhysicsPreviewHook().onPointEditChanged?.(); }
+
+  private readEditableTopology(ownerUuid:string):EditableDeformableTopology {
+    return getEditableDeformableTopology(this.state.document,currentGeometry(),this.getBoneBindings(),ownerUuid);
+  }
+
+  private beginPointEdit(session:PointEditSessionState):void {
+    // Reset once on entry, never on hover/selection/draft changes.
+    this.stopPointEdit();
+    this.resetPreview();
+    this.state.pointEdit=session;
+    this.state.selectedGroupUuid=session.ownerUuid;
+    this.state.selectedVirtualId=session.zoneId??'';
+    try { this.pointEditSignature=this.readEditableTopology(session.ownerUuid).signature; }
+    catch { this.pointEditSignature=null; } // Incomplete topology is reported when committing.
+    this.pointEditChanged();
+  }
+
+  public startPointWeightEdit(ownerUuid:string,zoneId:string|null=null):void {
+    const owner=this.state.document.groups[ownerUuid];
+    if(!owner||!owner.cloth.enabled&&!owner.softBody.enabled)return;
+    const zone=zoneId?this.state.document.virtualObjects.find(v=>v.id===zoneId):null;
+    if(zoneId&&zone?.kind!=='pin_zone')return;
+    const session={...emptyPointEdit(),active:true,ownerUuid,zoneId,draftTargetGroupUuid:ownerUuid};
+    if(zone?.kind==='pin_zone')Object.assign(session,{
+      selectedKeys:[...zone.pointKeys],draftName:zone.name,draftChannel:zone.channel,draftFollowMode:zone.followMode,
+      draftTargetGroupUuid:zone.followGroupUuid,draftWeight:zone.weight,draftMultiplier:zone.value
+    });
+    this.beginPointEdit(session);
+  }
+
+  public startSeamEdit(ownerUuid:string):void {
+    const owner=this.state.document.groups[ownerUuid];
+    if(!owner||!owner.cloth.enabled&&!owner.softBody.enabled)return;
+    this.beginPointEdit({...emptyPointEdit(),active:true,mode:'seams',ownerUuid});
+  }
+
+  public stopPointEdit():void {
+    const active=this.state.pointEdit.active;
+    this.state.pointEdit=emptyPointEdit();
+    this.pointEditSignature=null;this.selectedSeamPair=null;
+    if(active)this.pointEditChanged();
+  }
+
+  /** Empty key clears a non-additive selection, without creating a geometric region. */
+  public togglePointSelection(key:string,additive:boolean):void {
+    const edit=this.state.pointEdit;if(!edit.active)return;
+    if(!additive)edit.selectedKeys=key?[key]:[];
+    else if(key)edit.selectedKeys=edit.selectedKeys.includes(key)
+      ?edit.selectedKeys.filter(k=>k!==key):[...edit.selectedKeys,key];
+    this.pointEditChanged();
+  }
+
+  public setHoveredPoint(key:string|null):void {
+    const edit=this.state.pointEdit;
+    if(!edit.active||edit.hoveredKey===key)return;
+    edit.hoveredKey=key;this.pointEditChanged();
+  }
+
+  public selectSeam(index:number|null):void {
+    const edit=this.state.pointEdit;if(!edit.active)return;
+    const seam=index===null?undefined:this.state.document.groups[edit.ownerUuid]?.seams[index];
+    edit.selectedSeamIndex=seam?index:null;
+    this.selectedSeamPair=seam?JSON.stringify([seam.a,seam.b].sort()):null;
+    this.pointEditChanged();
+  }
+
+  public setSeamStart(key:string|null):void {
+    if(!this.state.pointEdit.active)return;
+    this.state.pointEdit.seamStartKey=key;this.pointEditChanged();
+  }
+
+  private validatePointKeys(ownerUuid:string,keys:string[]):string|undefined {
+    try{
+      const topology=this.readEditableTopology(ownerUuid);
+      if(this.state.pointEdit.active&&this.state.pointEdit.ownerUuid===ownerUuid&&
+        this.pointEditSignature!==topology.signature)return '网格拓扑已改变，请退出后重新开始点编辑。';
+      const editable=new Set(topology.points.filter(p=>!p.passive).map(p=>p.key));
+      if(keys.some(k=>!editable.has(k)))return '选中的点已不存在或属于自动跟随薄片，请重新选择实体点。';
+    }catch(error){return error instanceof Error?error.message:String(error);}
+  }
+
+  private commitPointDocument(document:PhysicsProjectDocument):{ok:boolean;message?:string} {
+    try{normalizeDocument(document);}
+    catch(error){return {ok:false,message:error instanceof Error?error.message:String(error)};}
+    this.state.document=document;this.projectDocs.set(this.getCurrentProjectKey(),document);
+    this.notifyDocumentChanged();
+    return {ok:true};
+  }
+
+  public commitPointWeightEdit():{ok:boolean;message?:string} {
+    const edit=this.state.pointEdit;
+    if(!edit.active||edit.mode!=='weights')return {ok:false,message:'请先进入网格点权重编辑。'};
+    const keys=[...new Set(edit.selectedKeys)];
+    if(!keys.length)return {ok:false,message:'请至少选择一个网格点；空选择不会转换为几何区域。'};
+    const invalid=this.validatePointKeys(edit.ownerUuid,keys);
+    if(invalid)return {ok:false,message:invalid};
+    const next=clone(this.state.document),owner=next.groups[edit.ownerUuid];
+    if(!owner)return {ok:false,message:'柔体所属分组不存在。'};
+    if(edit.zoneId&&Object.values(next.groups).some(g=>g.groupUuid!==edit.ownerUuid&&
+      (g.cloth.pinZoneIds.includes(edit.zoneId!)||g.softBody.pinZoneIds.includes(edit.zoneId!))))
+      return {ok:false,message:'显式点权重区域不能同时绑定多个柔体，请为当前分组新建区域。'};
+    if(edit.draftTargetGroupUuid&&!this.getBoneBindings().some(b=>b.uuid===edit.draftTargetGroupUuid))
+      return {ok:false,message:'跟随目标骨骼不存在。'};
+    if(edit.draftChannel==='pin'&&edit.draftFollowMode==='soft_body'&&
+      (!next.groups[edit.draftTargetGroupUuid]?.softBody.enabled||edit.draftTargetGroupUuid===edit.ownerUuid))
+      return {ok:false,message:'变形附着需要另一个有效的软体目标。'};
+    let zone=edit.zoneId?next.virtualObjects.find(v=>v.id===edit.zoneId):undefined;
+    if(edit.zoneId&&zone?.kind!=='pin_zone')return {ok:false,message:'原权重区域已被删除，请重新开始编辑。'};
+    if(!zone){
+      zone=createPinZoneObject(`vobj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,8)}`,
+        edit.draftName.trim()||'网格点权重',edit.draftTargetGroupUuid);
+      next.virtualObjects.push(zone);
+    }
+    if(zone.kind!=='pin_zone')return {ok:false,message:'请选择权重区域。'};
+    Object.assign(zone,{name:edit.draftName.trim()||'网格点权重',pointKeys:keys,channel:edit.draftChannel,
+      followMode:edit.draftFollowMode,followGroupUuid:edit.draftTargetGroupUuid,weight:edit.draftWeight,value:edit.draftMultiplier});
+    const component=owner.cloth.enabled?owner.cloth:owner.softBody;
+    if(!component.pinZoneIds.includes(zone.id))component.pinZoneIds.push(zone.id);
+    const result=this.commitPointDocument(next);
+    if(result.ok){this.state.selectedVirtualId=zone.id;this.stopPointEdit();}
+    return result;
+  }
+
+  public addSeamBetween(ownerUuid:string,a:string,b:string,length:number,stiffness:number,damping:number):{ok:boolean;message?:string} {
+    const owner=this.state.document.groups[ownerUuid];
+    if(!owner||!owner.cloth.enabled&&!owner.softBody.enabled)return {ok:false,message:'请选择有效的柔体分组。'};
+    if(!a||!b||a===b)return {ok:false,message:'连接需要两个不同的网格点。'};
+    if(owner.seams.some(s=>s.a===a&&s.b===b||s.a===b&&s.b===a))return {ok:false,message:'这两个点之间已存在手动连接。'};
+    if(owner.seams.length>=128)return {ok:false,message:'每组最多 128 条手动连接。'};
+    const invalid=this.validatePointKeys(ownerUuid,[a,b]);
+    if(invalid)return {ok:false,message:invalid};
+    const next=clone(this.state.document);
+    next.groups[ownerUuid].seams.push({a,b,length,stiffness,damping});
+    const result=this.commitPointDocument(next);
+    if(result.ok){this.setSeamStart(null);this.selectSeam(null);}
+    return result;
+  }
+
+  public removeSelectedSeam():boolean {
+    const edit=this.state.pointEdit,index=edit.selectedSeamIndex;
+    if(!edit.active||edit.mode!=='seams'||index===null)return false;
+    const seam=this.state.document.groups[edit.ownerUuid]?.seams[index];
+    if(!seam||this.selectedSeamPair!==null&&this.selectedSeamPair!==JSON.stringify([seam.a,seam.b].sort()))return false;
+    const next=clone(this.state.document);next.groups[edit.ownerUuid].seams.splice(index,1);
+    this.selectSeam(null);
+    return this.commitPointDocument(next).ok;
+  }
+
+  /** Display metadata is saved, but must never reset or invalidate a running simulation. */
+  public toggleVirtualObjectVisibility(id:string):void {
+    const object=this.state.document.virtualObjects.find(v=>v.id===id);
+    if(!object)return;
+    object.visible=!object.visible;
+    const committed=this.committed.get(this.getCurrentProjectKey())?.virtualObjects.find(v=>v.id===id);
+    if(committed)committed.visible=object.visible;
+    this.mirrorDocumentToProject();
+    if(typeof Project!=='undefined'&&Project)Project.saved=false;
+    this.state.revision++;
+    getPhysicsPreviewHook().onSelectionChange?.();
+  }
+
   public createVirtualObject(
     kind: VirtualObjectKind,
     subType?: ForceFieldType | ConstraintType
@@ -470,6 +671,7 @@ export class PhysicsStore {
     const list = this.state.document.virtualObjects;
     const idx = list.findIndex(v => v.id === id);
     if (idx === -1) return;
+    if(this.state.pointEdit.zoneId===id)this.stopPointEdit();
     list.splice(idx, 1);
 
     // 顺带从布料钉固区域引用里清理已删除 ID
@@ -525,6 +727,7 @@ export class PhysicsStore {
       if (project) (project as ModelProject & { simple_physics?: PhysicsProjectDocument }).simple_physics = clone(merged);
       return;
     }
+    this.stopPointEdit();
     this.resetPreview();
     this.state.document = merged;
     this.state.selectedVirtualId = merged.virtualObjects[0]?.id ?? '';
@@ -723,6 +926,7 @@ export class PhysicsStore {
   }
 
   public dispose(): void {
+    this.stopPointEdit();
     this.resetPreview();
     this.projectDocs.clear();
     this.committed.clear();

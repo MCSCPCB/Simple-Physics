@@ -24,7 +24,7 @@ const PREVIEW_DIALOG_TEMPLATE = /* html */ `
         style="height:26px;padding:0 6px;background:var(--color-button);color:var(--color-text);border:1px solid var(--color-border);border-radius:4px;"
         v-model.number="ui.preview.playbackSpeed"
         @change="onSpeedChange"
-        title="播放速度"
+        title="预览播放倍速"
       >
         <option :value="0.25">0.25x</option>
         <option :value="0.5">0.5x</option>
@@ -34,28 +34,20 @@ const PREVIEW_DIALOG_TEMPLATE = /* html */ `
     </div>
 
     <div style="display:flex;align-items:center;gap:4px;">
-      <div class="sp_tool_icon" @click="triggerTest('shake')" title="抖动">
+      <div class="sp_tool_icon" @click="triggerTest('shake')" title="瞬时抖动（仅预览测试）">
         <i class="material-icons">vibration</i>
       </div>
-      <div class="sp_tool_icon" @click="triggerTest('wind_gust')" title="阵风">
+      <div class="sp_tool_icon" @click="triggerTest('wind_gust')" title="瞬时阵风（仅预览测试）">
         <i class="material-icons">air</i>
       </div>
-      <div class="sp_tool_icon" @click="triggerTest('drop')" title="自由下落">
-        <i class="material-icons">south</i>
-      </div>
-      <div class="sp_tool_icon" @click="triggerTest('explode')" title="冲击">
+      <div class="sp_tool_icon" @click="triggerTest('explode')" title="瞬时冲击（仅预览测试）">
         <i class="material-icons">flare</i>
       </div>
     </div>
   </div>
 
   <div class="sp_preview_stage">
-    <div class="sp_preview_viewport" ref="canvasHost">
-      <div style="text-align:center;color:var(--color-subtle_text);pointer-events:none;">
-        <i class="material-icons" style="font-size:40px;opacity:0.45;display:block;margin-bottom:6px;">view_in_ar</i>
-        <div>物理预览视口</div>
-      </div>
-    </div>
+    <div class="sp_preview_viewport" ref="canvasHost"></div>
 
     <div class="sp_preview_layers">
       <div class="sp_preview_layers_title">视图叠加层</div>
@@ -67,6 +59,7 @@ const PREVIEW_DIALOG_TEMPLATE = /* html */ `
         >
           <input
             type="checkbox"
+            :title="layerHints[key]"
             :checked="ui.preview.display[key]"
             @change="toggleLayer(key, $event.target.checked)"
           />

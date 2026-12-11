@@ -12,12 +12,13 @@ import { PhysicsPreview } from './runtime/preview';
 import { PackageRuntime } from './io/package-runtime';
 import { clearSceneCache } from './runtime/blockbench';
 import { physicsStore } from './state/store';
+import type { GroupPhysicsData } from './types/physics';
 import { triggerExportStandaloneConfig, triggerImportStandaloneConfig } from './ui/config-actions';
 import { openNativeModel, openPhysicsExportDialog } from './ui/package-dialogs';
 import { createPhysicsInspectorPanel } from './ui/physics-panel';
 import { closePhysicsPreviewDialog, openPhysicsPreviewDialog } from './ui/preview-dialog';
 import { attachNativeTimeline, pauseNativeTimeline, syncPlayButtonIcon, withNativeTimeline } from './ui/native-timeline';
-import { openBakeDialog, applyReferenceShape } from './ui/bake-actions';
+import { openBakeDialog, openBakedExportDialog, applyReferenceShape } from './ui/bake-actions';
 import { runAuthoringTool } from './ui/authoring-tools';
 import { PLUGIN_STYLES } from './ui/styles';
 import { createVirtualObjectsPanel } from './ui/virtual-objects-panel';
@@ -107,6 +108,21 @@ function registerPluginRuntime(): void {
   attachOutlinerToPhysicsMode();
   cleanupCallbacks.push(attachNativeTimeline());
 
+  let contextCanvas:HTMLCanvasElement|null=null;
+  const contextMenu=(event:MouseEvent)=>{
+    if(getPhysicsPreviewHook().onViewportContextMenu?.(event))event.stopImmediatePropagation();
+  };
+  const detachContextMenu=()=>{
+    contextCanvas?.removeEventListener('contextmenu',contextMenu,true);
+    contextCanvas=null;
+  };
+  const attachContextMenu=()=>{
+    detachContextMenu();
+    contextCanvas=typeof main_preview!=='undefined'?main_preview.canvas:null;
+    contextCanvas?.addEventListener('contextmenu',contextMenu,true);
+  };
+  cleanupCallbacks.push(detachContextMenu);
+
   // 3. 注册物理模式专属工具（屏蔽骨骼变换 Gizmo，确保物理模式下不直接操作骨骼制作动画，仅操作物理对象）
   let pointerCanvas: HTMLCanvasElement | null = null;
   const pointerDown = (event: PointerEvent) => {
@@ -116,40 +132,60 @@ function registerPluginRuntime(): void {
     pointerCanvas?.removeEventListener('pointerdown', pointerDown, true);
     pointerCanvas = null;
   };
-  const physicsObjectTool = track(
-    new Tool('simple_physics_object_tool', {
-      name: '选择物理对象',
-      description: '选择并调整场景中的物理对象',
-      icon: 'hub',
+  const bindPhysicsTool = (mode: 'move' | 'rotate') => {
+    detachObjectToolPointer();
+    previewRuntime?.setGizmoMode(mode);
+    pointerCanvas = typeof main_preview !== 'undefined' ? main_preview.canvas : null;
+    pointerCanvas?.addEventListener('pointerdown', pointerDown, true);
+  };
+  const handleCanvasClick = (data: { event: MouseEvent | TouchEvent; cube?: OutlinerElement; element?: OutlinerElement }) => {
+    const event = data.event;
+    const picked = data.cube ?? data.element;
+    if ('clientX' in event && 'clientY' in event && 'button' in event) {
+      previewRuntime?.onViewportClick(event as MouseEvent, picked);
+    }
+  };
+  const physicsMoveTool = track(
+    new Tool('simple_physics_move_tool', {
+      name: '移动',
+      description: '选择并移动物理对象或碰撞体偏移',
+      icon: 'open_with',
       category: 'tools',
       plugin: PLUGIN_ID,
+      keybind: new Keybind({ key: 'v' }),
       modes: [PHYSICS_MODE_ID],
       selectElements: false,
       transformerMode: 'hidden',
-      onCanvasClick(data) {
-        const event = data.event;
-        const picked = data.cube ?? data.element;
-        if ('clientX' in event && 'clientY' in event && 'button' in event) {
-          previewRuntime?.onViewportClick(event as MouseEvent, picked);
-        }
-      },
-      onSelect() {
-        detachObjectToolPointer();
-        pointerCanvas = typeof main_preview !== 'undefined' ? main_preview.canvas : null;
-        pointerCanvas?.addEventListener('pointerdown', pointerDown, true);
-      },
+      onCanvasClick: handleCanvasClick,
+      onSelect() { bindPhysicsTool('move'); },
       onUnselect: detachObjectToolPointer,
-      condition: {
-        modes: [PHYSICS_MODE_ID],
-        method: () => isSupportedProject()
-      }
+      condition: { modes: [PHYSICS_MODE_ID], method: () => isSupportedProject() }
+    })
+  );
+  const physicsRotateTool = track(
+    new Tool('simple_physics_rotate_tool', {
+      name: '旋转',
+      description: '选择并旋转物理对象或碰撞体偏移',
+      icon: 'sync',
+      category: 'tools',
+      plugin: PLUGIN_ID,
+      keybind: new Keybind({ key: 'r' }),
+      modes: [PHYSICS_MODE_ID],
+      selectElements: false,
+      transformerMode: 'hidden',
+      onCanvasClick: handleCanvasClick,
+      onSelect() { bindPhysicsTool('rotate'); },
+      onUnselect: detachObjectToolPointer,
+      condition: { modes: [PHYSICS_MODE_ID], method: () => isSupportedProject() }
     })
   );
   cleanupCallbacks.push(detachObjectToolPointer);
   if (typeof Toolbars !== 'undefined' && Toolbars.tools) {
-    Toolbars.tools.add(physicsObjectTool);
+    Toolbars.tools.add(physicsMoveTool);
+    Toolbars.tools.add(physicsRotateTool);
     cleanupCallbacks.push(() => {
-      Toolbars.tools?.remove(physicsObjectTool, true);
+      Toolbars.tools?.remove(physicsMoveTool, true);
+      Toolbars.tools?.remove(physicsRotateTool, true);
     });
   }
 
@@ -174,7 +210,7 @@ function registerPluginRuntime(): void {
       name: '物理模式',
       icon: 'science',
       category: 'navigate',
-      default_tool: 'simple_physics_object_tool',
+      default_tool: 'simple_physics_move_tool',
       selectElements: false,
       hidden_node_types: ['cube', 'mesh', 'texture_mesh'],
       condition: {
@@ -210,8 +246,12 @@ function registerPluginRuntime(): void {
           display: { ...physicsStore.state.preview.display },
           document: physicsStore.getDocumentSnapshot()
         });
+        attachContextMenu();
       },
       onUnselect() {
+        detachContextMenu();
+        detachObjectToolPointer();
+        physicsStore.stopPointEdit();
         if (typeof document !== 'undefined' && document.body) {
           document.body.classList.remove('sp_physics_mode');
         }
@@ -230,8 +270,8 @@ function registerPluginRuntime(): void {
   track(createVirtualObjectsPanel());
   track(
     createPhysicsWorldPanel({
-      onOpenModel: () => openNativeModel(),
-      onOpenExportDialog: () => openPhysicsExportDialog()
+      onOpenModel: openNativeModel,
+      onOpenExportDialog: openPhysicsExportDialog
     })
   );
   track(createPhysicsInspectorPanel());
@@ -245,6 +285,21 @@ function registerPluginRuntime(): void {
     modes: [PHYSICS_MODE_ID],
     method: () => isSupportedProject()
   };
+
+  const selectedGroupCondition = (matches: (group: GroupPhysicsData) => boolean) => ({
+    modes: [PHYSICS_MODE_ID],
+    method: () => {
+      if (!isSupportedProject()) return false;
+      const group = physicsStore.getSelectedGroupConfig();
+      return Boolean(group && matches(group));
+    }
+  });
+  const hasDeformable = (group: GroupPhysicsData) => group.cloth.enabled || group.softBody.enabled;
+  const hasSimulation = (group: GroupPhysicsData) => group.rigidBody.enabled || hasDeformable(group);
+  const componentCondition = selectedGroupCondition(group => hasSimulation(group) || group.collision.enabled);
+  const simulationCondition = selectedGroupCondition(hasSimulation);
+  const deformableCondition = selectedGroupCondition(hasDeformable);
+  const referenceCondition = selectedGroupCondition(group => hasDeformable(group) && group.referencePoints.length > 0);
 
   const actionOpenPreview = track(
     new Action('simple_physics_open_preview', {
@@ -260,22 +315,9 @@ function registerPluginRuntime(): void {
     })
   );
 
-  const actionOpenModel = track(
-    new Action('simple_physics_open_model', {
-      name: '打开模型...',
-      description: '使用 Blockbench 原生流程打开模型',
-      icon: 'file_open',
-      category: 'file',
-      plugin: PLUGIN_ID,
-      click() {
-        openNativeModel();
-      }
-    })
-  );
-
   const actionExportPackage = track(
     new Action('simple_physics_export_package', {
-      name: '导出资源包',
+      name: '导出物理片段...',
       description: '导出仅包含物理新增和必要修改代码的 ZIP',
       icon: 'archive',
       category: 'file',
@@ -410,7 +452,7 @@ function registerPluginRuntime(): void {
 
   const actionBakeAnimation = track(
     new Action('simple_physics_bake_animation', {
-      name: '烘焙为骨骼关键帧...',
+      name: '烘焙为动画...',
       icon: 'local_fire_department',
       plugin: PLUGIN_ID,
       condition: physicsModeCondition,
@@ -422,7 +464,7 @@ function registerPluginRuntime(): void {
 
   const actionBakePose = track(
     new Action('simple_physics_bake_pose', {
-      name: '应用或导出当前姿态...',
+      name: '保存当前姿态...',
       icon: 'camera_alt',
       plugin: PLUGIN_ID,
       condition: physicsModeCondition,
@@ -432,12 +474,24 @@ function registerPluginRuntime(): void {
     })
   );
 
+  const actionExportBakedZip = track(
+    new Action('simple_physics_export_baked_zip', {
+      name: '导出烘焙片段（ZIP）...',
+      icon: 'folder_zip',
+      plugin: PLUGIN_ID,
+      condition: physicsModeCondition,
+      click() {
+        openBakedExportDialog();
+      }
+    })
+  );
+
   const actionMaterials = track(
     new Action('simple_physics_tool_materials', {
       name: '完整材质与接触参数...',
       icon: 'tune',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: componentCondition,
       click() {
         try { runAuthoringTool('materials'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -449,7 +503,7 @@ function registerPluginRuntime(): void {
       name: '碰撞与力场筛选...',
       icon: 'filter_alt',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: componentCondition,
       click() {
         try { runAuthoringTool('interactions'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -461,7 +515,7 @@ function registerPluginRuntime(): void {
       name: '批量应用材质...',
       icon: 'content_copy',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: componentCondition,
       click() {
         try { runAuthoringTool('batch'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -473,7 +527,7 @@ function registerPluginRuntime(): void {
       name: '用户材质预设...',
       icon: 'bookmark',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: componentCondition,
       click() {
         try { runAuthoringTool('presets'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -485,7 +539,7 @@ function registerPluginRuntime(): void {
       name: '物理参数动画...',
       icon: 'timeline',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: simulationCondition,
       click() {
         try { runAuthoringTool('parameters'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -497,7 +551,7 @@ function registerPluginRuntime(): void {
       name: '按密度估算质量...',
       icon: 'fitness_center',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: simulationCondition,
       click() {
         try { runAuthoringTool('density'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -506,10 +560,10 @@ function registerPluginRuntime(): void {
 
   const actionWeights = track(
     new Action('simple_physics_tool_weights', {
-      name: '网格点权重...',
+      name: '网格点权重',
       icon: 'scatter_plot',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: deformableCondition,
       click() {
         try { runAuthoringTool('weights'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -518,10 +572,10 @@ function registerPluginRuntime(): void {
 
   const actionSeams = track(
     new Action('simple_physics_tool_seams', {
-      name: '连接网格点...',
+      name: '连接网格点',
       icon: 'linear_scale',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: deformableCondition,
       click() {
         try { runAuthoringTool('seams'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -533,7 +587,7 @@ function registerPluginRuntime(): void {
       name: '上沿附着到父骨骼',
       icon: 'vertical_align_top',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: deformableCondition,
       click() {
         try { runAuthoringTool('top_pins'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -545,7 +599,7 @@ function registerPluginRuntime(): void {
       name: '将当前柔体形状设为参考',
       icon: 'check',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: deformableCondition,
       click() {
         try { applyReferenceShape(); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -557,7 +611,7 @@ function registerPluginRuntime(): void {
       name: '恢复原参考形状',
       icon: 'undo',
       plugin: PLUGIN_ID,
-      condition: physicsModeCondition,
+      condition: referenceCondition,
       click() {
         try { runAuthoringTool('clear_reference'); } catch (e) { Blockbench.showMessageBox({ title: '物理设置', message: String(e), icon: 'error' }); }
       }
@@ -571,6 +625,28 @@ function registerPluginRuntime(): void {
         actionOpenPreview,
         actionResetSim,
         {
+          name: '显示',
+          icon: 'visibility',
+          children: () => ([
+            ['showModelMesh','模型'],
+            ['showClothSubdivision','柔体网格'],
+            ['showColliders','碰撞体'],
+            ['showConstraints','刚体约束'],
+            ['showForceFields','力场'],
+            ['showPinZones','钉固区域'],
+            ['showVirtualGround','地面'],
+            ['showDebugVectors','速度矢量']
+          ] as const).map(([key,name])=>({
+            name,
+            icon:physicsStore.state.preview.display[key]?'check_box':'check_box_outline_blank',
+            click:()=>{
+              // Older store revisions call the same display-only operation updatePreviewDisplay.
+              const store=physicsStore as typeof physicsStore & {setPreviewDisplay?:typeof physicsStore.updatePreviewDisplay};
+              (store.setPreviewDisplay??store.updatePreviewDisplay).call(store,{[key]:!store.state.preview.display[key]});
+            }
+          }))
+        },
+        {
           name: '施加外力',
           icon: 'bolt',
           children: [actionImpulseShake, actionImpulseWind, actionImpulseExplode]
@@ -583,7 +659,7 @@ function registerPluginRuntime(): void {
         {
           name: '烘焙',
           icon: 'local_fire_department',
-          children: [actionBakeAnimation, actionBakePose]
+          children: [actionBakeAnimation, actionBakePose, '_', actionExportBakedZip]
         },
         {
           name: '高级工具',
@@ -603,13 +679,7 @@ function registerPluginRuntime(): void {
             actionBatchMaterials,
             actionMaterialPresets
           ]
-        },
-        '_',
-        actionOpenModel,
-        actionExportPackage,
-        '_',
-        actionImportConfig,
-        actionExportConfig
+        }
       ],
       {
         name: '物理',
@@ -645,6 +715,7 @@ function registerPluginRuntime(): void {
   track(Blockbench.on('undo', () => refreshSelection(false)));
   track(Blockbench.on('redo', () => refreshSelection(false)));
   track(Blockbench.on('unselect_project', () => {
+    physicsStore.stopPointEdit();
     physicsStore.resetPreview();
     previewRuntime?.onSelectionChange();
   }));
@@ -663,7 +734,10 @@ function registerPluginRuntime(): void {
     updateInterfacePanels();
     MenuBar.update();
   };
-  function syncWithoutProject(): void { syncAll(); }
+  function syncWithoutProject(): void {
+    physicsStore.stopPointEdit();
+    syncAll();
+  }
 
   track(Blockbench.on('select_project', syncAll));
   track(Blockbench.on('new_project', syncAll));
@@ -778,7 +852,7 @@ BBPlugin.register(PLUGIN_ID, {
     '- **物理模式**：在大纲中选择分组，配置刚体、布料、软体与碰撞属性，并通过时间线实时预览模拟效果。',
     '- **物理对象**：添加并管理力场、刚体约束与钉固区域。',
     '- **物理世界**：调整重力、地面与求解器参数。',
-    '- **打开与导出**：使用 Blockbench 原生流程打开模型；“导出资源包”生成仅含物理新增和必要修改 JSON 代码的 ZIP，供合入已有资源包。'
+    '- **打开与导出**：使用 Blockbench 原生流程打开模型；在“文件 → 导出 → 导出物理片段...”生成仅含物理新增和必要修改 JSON 代码的 ZIP，供合入已有资源包。'
   ].join('\n'),
   version: PLUGIN_VERSION,
   variant: 'both',
@@ -788,6 +862,7 @@ BBPlugin.register(PLUGIN_ID, {
     registerPluginRuntime();
   },
   onunload() {
+    physicsStore.stopPointEdit();
     disposePluginRuntime();
   }
 });

@@ -190,10 +190,25 @@ export function attachNativeTimeline(): () => void {
     const origClick = action.onClick;
     action.onClick = function (...args: any[]) {
       if (physics()) {
+        const edit=physicsStore.state.pointEdit;
+        if(id==='delete'&&edit.active&&edit.mode==='seams'&&edit.selectedSeamIndex!==null){
+          physicsStore.removeSelectedSeam();
+          return;
+        }
         const panel = typeof Prop !== 'undefined' ? Prop.active_panel : '';
         if (panel === 'timeline' || panel === 'animations' || panel === 'keyframe') {
           return;
         }
+        const selectedVirtualId = physicsStore.state.selectedVirtualId;
+        if (id === 'delete') {
+          if (selectedVirtualId) physicsStore.deleteVirtualObject(selectedVirtualId);
+          return;
+        }
+        if (id === 'duplicate') {
+          if (selectedVirtualId) physicsStore.duplicateVirtualObject(selectedVirtualId);
+          return;
+        }
+        return;
       }
       return origClick.apply(this, args);
     };

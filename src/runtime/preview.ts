@@ -12,6 +12,17 @@ import { setPreviewTime, pauseNativeTimeline, withNativeTimeline } from '../ui/n
 import { PreviewHistory } from './history';
 import { bakeSamples, type BoneSample, type BakeSample, type BakeOptions, type BakedAnimation } from './bake';
 
+function saveMeshPose(mesh: THREE.Object3D) {
+  return { mesh, position: mesh.position.clone(), quaternion: mesh.quaternion.clone(),
+    scale: mesh.scale.clone(), visible: mesh.visible };
+}
+function restoreMeshPoses(saved: ReturnType<typeof saveMeshPose>[]) {
+  for (const s of saved) {
+    s.mesh.position.copy(s.position); s.mesh.quaternion.copy(s.quaternion);
+    s.mesh.scale.copy(s.scale); s.mesh.visible = s.visible; s.mesh.updateMatrix();
+  }
+}
+
 /** Uses Blockbench's native preview and the exported scalar program. */
 export class PhysicsPreview implements IPhysicsPreviewHook {
   private modal: Preview | null = null;
@@ -23,6 +34,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   private seekVersion=0;
   private baking=false;
   private impulses:Array<{frame:number;kind:PreviewTestImpulseKind}>=[];
+  private pointEditSession:object|null=null;
   private state: {
     project: ModelProject; groups: Group[]; root: THREE.Object3D; scene: PhysicsScene;
     simulation: ReturnType<typeof simulateRigidScene> | ReturnType<typeof simulateDeformableScene>;
@@ -73,49 +85,68 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.state.simulation.step(dt);
     const frame=Math.round(this.state.animationTime*60);
     this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
-    if(frame%30===0)this.history.put(frame,this.state.simulation.snapshot());
+    if(frame%10===0)this.history.put(frame,this.state.simulation.snapshot());
     this.draw();
   }
   async onSeek(time: number): Promise<void> {
     if(this.baking)throw new Error('正在烘焙，请等待完成。');
-    if(time<0||time>600)throw new Error('物理预览回放范围为 0–600 秒。');
+    if(!Number.isFinite(time)||time<0||time>600)throw new Error('物理预览回放范围为 0–600 秒。');
+    // Only the requested time is published to the native timeline UI.
+    setPreviewTime(time);
     this.ensureSimulation();
     if (!this.state || this.state.project !== Project) return;
     const state=this.state,version=++this.seekVersion,target=Math.round(time*60);
     const checkpoint=this.history.at(target)!;
-    state.simulation.restore(checkpoint.snapshot);
-    state.animationTime=checkpoint.frame/60;
-    this.sampleAnimation();
-    this.draw();
-    let slice=performance.now();
-    for(let frame=checkpoint.frame+1;frame<=target;frame++){
-      if(this.state!==state||version!==this.seekVersion)return;
-      state.animationTime=frame/60;this.sampleAnimation();
-      state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
-      state.simulation.step(1/60);
-      this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
-      if(frame%30===0)this.history.put(frame,state.simulation.snapshot());
-      if(performance.now()-slice>12&&frame<target){
-        this.draw();await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));slice=performance.now();
+    const visiblePose=[...state.saved.map(s=>s.mesh),...state.cubes.map(c=>c.mesh)].map(saveMeshPose);
+    const restoreVisiblePose=()=>{restoreMeshPoses(visiblePose);state.root.updateMatrixWorld(true);};
+    let completed=false;
+    try {
+      state.simulation.restore(checkpoint.snapshot);
+      state.animationTime=checkpoint.frame/60;
+      let slice=performance.now();
+      for(let frame=checkpoint.frame+1;frame<=target;frame++){
+        if(this.state!==state||version!==this.seekVersion)return;
+        state.animationTime=frame/60;this.sampleAnimation(time);
+        state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
+        state.simulation.step(1/60);
+        this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
+        if(frame%10===0)this.history.put(frame,state.simulation.snapshot());
+        if(performance.now()-slice>120&&frame<target){
+          // Animator.preview mutates native meshes even without draw(). Never
+          // expose that intermediate animation pose to the render loop.
+          restoreVisiblePose();
+          await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+          if(this.state!==state||version!==this.seekVersion)return;
+          slice=performance.now();
+        }
+      }
+      this.sampleAnimation(time);this.draw();
+      this.history.put(target,state.simulation.snapshot());
+      completed=true;
+    } finally {
+      if(this.state===state&&version===this.seekVersion){
+        withNativeTimeline(()=>{Timeline.time=time;});
+        if(!completed)restoreVisiblePose();
       }
     }
-    this.sampleAnimation();this.draw();
   }
   private ensureSimulation(): void {
+    if(physicsStore.state.pointEdit.active)physicsStore.stopPointEdit();
     if (this.state) return;
     if (!Project || !physicsStore.state.supportedFormat) throw new Error('请先打开 Bedrock 版实体项目。');
     const scene = currentScene(), groups = Group.all.slice(), root = Project.model_3d;
     if (!root) throw new Error('3D 预览视口尚未就绪。');
-    const saved = [root,...groups.map(group=>group.mesh)].map(mesh => ({ mesh, position: mesh.position.clone(),
-      quaternion: mesh.quaternion.clone(), scale: mesh.scale.clone(), visible: mesh.visible }));
+    const saved = [root,...groups.map(group=>group.mesh)].map(saveMeshPose);
     const cubes = Cube.all.map(c => ({ mesh: c.mesh, visible: c.mesh.visible }));
     const originalTime=Timeline.time;
     try {
       pauseNativeTimeline();
-      setPreviewTime(0);
       withNativeTimeline(()=>{
-        if (physicsStore.state.preview.syncWithAnimation && Animator.selected) Animator.preview();
-        else Animator.showDefaultPose();
+        try {
+          Timeline.time=0;
+          if (physicsStore.state.preview.syncWithAnimation && Animator.selected) Animator.preview();
+          else Animator.showDefaultPose();
+        } finally { Timeline.time=originalTime; }
       });
       root.updateMatrixWorld(true);
       const poses = capturePose(groups, root, THREE);
@@ -126,28 +157,36 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       this.history.clear();this.history.put(0,simulation.snapshot());
       if(isDeformable(scene))this.state.generated=new DeformableMesh(scene,root);
       this.buildOverlay();
-      this.draw();
+      // Newly generated helpers have not received a simulated pose yet.
+      if(this.state.generated){
+        const generated=this.state.generated;
+        for(const node of [generated.container,generated.colliders,generated.pins,generated.subdivisions])node.visible=false;
+      }
     } catch (error) {
       this.state?.generated?.dispose();this.clearOverlay();
       this.state = null;
       Canvas.updateAll();
-      for (const s of saved) {
-        s.mesh.position.copy(s.position); s.mesh.quaternion.copy(s.quaternion);
-        s.mesh.scale.copy(s.scale); s.mesh.visible=s.visible; s.mesh.updateMatrix();
-      }
+      throw error;
+    } finally {
+      withNativeTimeline(()=>{Timeline.time=originalTime;});
+      restoreMeshPoses(saved);
       for (const c of cubes) c.mesh.visible=c.visible;
       root.updateMatrixWorld(true);
-      throw error;
     }
   }
-  private sampleAnimation():void {
+  private sampleAnimation(targetTime?:number):void {
     if(!this.state)return;
     if(physicsStore.state.preview.syncWithAnimation&&Animator.selected){
       const animation:any=Animator.selected,length=animation.length||0;
       const time=length>0?(animation.loop==='loop'?this.state.animationTime%length:Math.min(length,this.state.animationTime)):this.state.animationTime;
-      setPreviewTime(time);
-      withNativeTimeline(()=>Animator.preview());
-    }else Animator.showDefaultPose(true);
+      if(targetTime===undefined){
+        setPreviewTime(time);
+        withNativeTimeline(()=>Animator.preview());
+      }else withNativeTimeline(()=>{
+        try { Timeline.time=time;Animator.preview(); }
+        finally { Timeline.time=targetTime; }
+      });
+    }else withNativeTimeline(()=>Animator.showDefaultPose(true));
     this.state.root.updateMatrixWorld(true);
   }
   private buildOverlay(): void {
@@ -171,6 +210,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     applyTransforms([...this.state.groups,...(this.state.generated?.groups??[])], transforms);
     if(this.state.generated&&isDeformable(this.state.scene))this.state.generated.updateDebug(this.state.scene,this.state.simulation.scope.v);
     this.state.root.updateMatrixWorld(true);
+    this.editor.updateSpatialRelations();
     if (this.debug) {
       const positions = this.debug.geometry.getAttribute('position') as THREE.BufferAttribute;
       const v = this.state.simulation.scope.v;
@@ -271,6 +311,22 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   }
   onDocumentUpdated(): void { this.onReset(); }
   onSelectionChange(): void { this.editor.refresh(); }
+  onPointEditChanged(): void {
+    const edit=physicsStore.state.pointEdit;
+    if(edit.active&&this.pointEditSession!==edit){
+      this.pointEditSession=edit;
+      // Store has stopped the clock/restored the solver. Pick against the model's
+      // actual reference pose, not a previously sampled native animation frame.
+      if(typeof Animator!=='undefined')Animator.showDefaultPose(true);
+      if(typeof Project!=='undefined'&&Project?.model_3d)Project.model_3d.updateMatrixWorld(true);
+      this.editor.refresh();
+    }else if(!edit.active&&this.pointEditSession){
+      this.pointEditSession=null;
+      this.editor.refresh();
+    }else this.editor.pointEditChanged();
+  }
+  onViewportHover(event:PointerEvent):void { this.editor.hover(event); }
+  onViewportKeyDown(event:KeyboardEvent):boolean { return this.editor.keyDown(event); }
   private localPose(groups:Array<{name:string;mesh:THREE.Object3D}>):BoneSample[] {
     return groups.map(g=>{
       const mesh=g.mesh as THREE.Object3D&{fix_position:THREE.Vector3;fix_rotation:THREE.Euler};
@@ -337,7 +393,9 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       if(this.state===state&&Project===project){state.animationTime=previousTime;this.sampleAnimation();this.draw();}
     }
   }
+  setGizmoMode(mode: 'move' | 'rotate'): void { this.editor.setGizmoMode(mode); }
   onViewportClick(event: MouseEvent, pickedElement?: OutlinerElement): void { this.editor.click(event, pickedElement); }
+  onViewportContextMenu(event: MouseEvent): boolean { return this.editor.contextMenu(event); }
   onViewportPointerDown(event: PointerEvent): boolean { return this.editor.pointerDown(event); }
   private clearOverlay(): void {
     if (this.debug) {

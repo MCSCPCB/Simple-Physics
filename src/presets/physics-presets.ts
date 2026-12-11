@@ -387,13 +387,13 @@ export const RIGID_BODY_PRESETS: PresetOption<RigidBodyConfig>[] = [
   {
     id: 'wood',
     label: '木材',
-    description: '中等密度与表面摩擦，轻微反弹',
+    description: '中等质量与表面摩擦，轻微反弹',
     values: { type: 'active', dynamic: true, animated: false, mass: 2.5, friction: 0.65, bounciness: 0.15, dampingTranslation: 0.06, dampingRotation: 0.12 }
   },
   {
     id: 'metal',
     label: '金属',
-    description: '高密度、低阻尼',
+    description: '较重、低阻尼',
     values: { type: 'active', dynamic: true, animated: false, mass: 8.0, friction: 0.35, bounciness: 0.25, dampingTranslation: 0.02, dampingRotation: 0.05 }
   },
   {
@@ -405,7 +405,7 @@ export const RIGID_BODY_PRESETS: PresetOption<RigidBodyConfig>[] = [
   {
     id: 'light_debris',
     label: '软木',
-    description: '低密度、高空气阻尼',
+    description: '较轻、较强运动阻尼',
     values: { type: 'active', dynamic: true, animated: false, mass: 0.25, friction: 0.55, bounciness: 0.2, dampingTranslation: 0.18, dampingRotation: 0.22 }
   },
   {
@@ -605,7 +605,7 @@ export const COLLISION_SHAPE_LABELS: Partial<Record<RigidBodyConfig['collisionSh
   box: '盒体',
   sphere: '球体',
   capsule: '胶囊',
-  compound: '复合父级'
+  compound: '复合碰撞体'
 };
 
 export const FORCE_FIELD_TYPE_LABELS: Partial<Record<ForceFieldType, string>> = {
@@ -632,7 +632,7 @@ export const VIRTUAL_OBJECT_KIND_LABELS = {
 
 export const PREVIEW_LAYER_LABELS: Record<keyof PreviewDisplayOptions, { label: string; icon: string }> = {
   showModelMesh: { label: '模型', icon: 'view_in_ar' },
-  showClothSubdivision: { label: '布料网格', icon: 'grid_on' },
+  showClothSubdivision: { label: '柔体网格', icon: 'grid_on' },
   showColliders: { label: '碰撞体', icon: 'check_box_outline_blank' },
   showConstraints: { label: '刚体约束', icon: 'link' },
   showForceFields: { label: '力场', icon: 'air' },

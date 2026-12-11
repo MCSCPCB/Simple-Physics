@@ -165,6 +165,55 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
   flex-shrink: 0;
 }
 
+/* 视口点编辑草稿：沿用原生表单控件，仅压缩布局。 */
+.sp_point_edit {
+  margin-bottom: 8px;
+  padding: 6px;
+  border: 1px solid var(--color-border);
+  border-left: 2px solid var(--color-accent);
+}
+
+.sp_point_edit_header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sp_point_edit_header strong {
+  font-weight: 500;
+}
+
+.sp_point_edit_header > span,
+.sp_point_edit_hint {
+  color: var(--color-subtle_text);
+  font-size: 11px;
+}
+
+.sp_point_edit_hint {
+  margin: 3px 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.sp_point_edit .sp_bar {
+  min-height: 26px;
+  margin-bottom: 4px;
+}
+
+.sp_point_edit .sp_bar > label {
+  width: 64px;
+}
+
+.sp_point_edit .sp_bar input,
+.sp_point_edit .sp_bar select {
+  height: 26px;
+}
+
+.sp_point_edit .sp_action_row {
+  margin-top: 6px;
+}
+
 /* 滑条 + 数值并排（复用 Blockbench 原生 input[type=range] 与 .dark_bordered） */
 .sp_range_row {
   display: flex;
@@ -377,6 +426,44 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
 
 .sp_tool_icon i.material-icons {
   font-size: 17px;
+}
+
+/* 面板内紧凑操作按钮行 */
+.sp_action_row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+
+.sp_action_row button {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  line-height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.sp_inline_btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--color-subtle_text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sp_inline_btn:hover {
+  color: var(--color-light);
+  background-color: var(--color-elevated);
+}
+
+.sp_inline_btn i.material-icons {
+  font-size: 16px;
 }
 
 /* 布料选边钉固（简洁 4 边 + 顶两角勾选网格） */

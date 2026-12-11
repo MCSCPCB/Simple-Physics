@@ -55,6 +55,11 @@ export interface IPhysicsPreviewHook {
   onDocumentUpdated(document: PhysicsProjectDocument): void;
   /** Selection only redraws editing helpers, preserving the running solver. */
   onSelectionChange?(): void;
+  /** Transient point drafts/highlights only; no solver reset or document transaction. */
+  onPointEditChanged?(): void;
+  onViewportHover?(event:PointerEvent):void;
+  onViewportKeyDown?(event:KeyboardEvent):boolean;
+  onViewportContextMenu?(event:MouseEvent):boolean;
   bake?(options:BakeOptions):Promise<BakedAnimation>;
   captureCurrentPose?():BakedAnimation;
   referencePoints?(groupUuid:string):Array<{key:string;position:[number,number,number]}>;
@@ -73,7 +78,11 @@ export const defaultPhysicsPreviewHook: IPhysicsPreviewHook = {
   onReset() {},
   onDisplayOptionsChange() {},
   onTriggerTestImpulse() { throw new Error('物理预览尚未初始化。'); },
-  onDocumentUpdated() {}
+  onDocumentUpdated() {},
+  onPointEditChanged() {},
+  onViewportHover() {},
+  onViewportContextMenu() { return false; },
+  onViewportKeyDown() { return false; }
 };
 
 let activePreviewHook: IPhysicsPreviewHook = defaultPhysicsPreviewHook;
