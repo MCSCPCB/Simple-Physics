@@ -16,6 +16,7 @@ export function selfCollisionProgram(scene:DeformableScene,boneIndex:Map<string,
   return scene.owners.flatMap((owner,ownerIndex)=>{
     const cloth=owner.config.cloth.enabled,c=owner.config.cloth.collisions,s=owner.config.softBody;
     if(!(cloth?c.enabled&&c.selfCollisions:s.useSelfCollision))return [];
+    if(!cloth&&s.ballStiff===0)return [];
     const ids=scene.points.flatMap((p,i)=>p.owner===ownerIndex&&!p.passive?[i]:[]);
     if(ids.length<2)return [];
     const count=ids.length,budget=Math.min(count*(count-1)/2,cloth?c.selfBudget:s.selfCollisionBudget);
@@ -26,6 +27,7 @@ export function selfCollisionProgram(scene:DeformableScene,boneIndex:Map<string,
       return cloth?Math.min(c.selfDistanceMin*16,spacing*.45):Math.min(.49,s.ballSize)*spacing;
     });
     const mass=ids.map(i=>inverseMass?.[i]??(scene.points[i].pin>=1?0:1/scene.points[i].mass));
+    if(mass.every(m=>m===0)||radius.every(r=>r===0)||budget===0)return [];
     // Sixteen-bit masks are exactly representable by Molang floats. Constant
     // zero blocks collapse in choose(); no per-pair constraint code is emitted.
     const blocks=Math.ceil(count/16),local=new Map(ids.map((id,i)=>[id,i]));

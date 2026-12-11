@@ -1,0 +1,69 @@
+import { A, If, Loop, axes, choose, dispatch } from './ragdoll/core/expression.mjs';
+
+/**
+ * A sleeping grid watches unique occupied/support *cells*, not particles.
+ * Molang has no terrain revision notification: polling these cells every frame
+ * is necessary to notice removed support or newly placed blocks without delay.
+ * The registry is rebuilt only on sleep entry or rigid translation. No hash
+ * collisions, periodic polling, or JS-only terrain assumptions are involved.
+ */
+type WatchPoint={position:string[];radius:string};
+export function sleepTerrainWatch(points:WatchPoint[],solid:string):{build:any[];check:any[]} {
+  // Keep each nested registry loop comfortably below the carrier size limit.
+  // Otherwise splitting a large outer loop duplicates thousands of ordered
+  // animation calls. Pages retain exact coverage (cells shared across pages
+  // can be polled more than once), with no capacity eviction or missed wake.
+  if(points.length>32){
+    const pages=Array.from({length:Math.ceil(points.length/32)},(_,i)=>{
+      const page=sleepTerrainWatch(points.slice(i*32,(i+1)*32),solid),prefix=`v.dwatchpage${i}_`;
+      const rename=(value:any):any=>typeof value==='string'?value.replace(/v\.dwatch/g,prefix):
+        Array.isArray(value)?value.map(rename):value&&typeof value==='object'
+          ?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,rename(v)])):value;
+      return {prefix,build:rename(page.build),check:rename(page.check)};
+    });
+    return {build:[
+      A('v.dwatchcount',0),A('v.dwatchsolid',0),
+      pages.map(page=>[page.build,A('v.dwatchcount',`v.dwatchcount+${page.prefix}count`),
+        A('v.dwatchsolid',`v.dwatchsolid||${page.prefix}solid`)]),A('v.dwatchvalid',1)
+    ],check:pages.map(page=>page.check)};
+  }
+  const xyz=axes as string[],slots=Array.from({length:points.length*2},(_,i)=>i);
+  if(!slots.length)return {build:[A('v.dwatchcount',0),A('v.dwatchsolid',0),A('v.dwatchvalid',1)],check:[]};
+  const read=(key:string)=>choose('v.dwatchcursor',slots.map(i=>`v.dwatch${i}${key}`));
+  const load=xyz.map(a=>A(`t.block${a}`,read(a)));
+  const insert=[
+    A('v.dwatchfound',0),A('v.dwatchcursor',0),
+    Loop('v.dwatchcount',[
+      If(xyz.map(a=>`t.block${a}==(${read(a)})`).join('&&'),A('v.dwatchfound',1)),
+      A('v.dwatchcursor','v.dwatchcursor+1')
+    ]),
+    If('!v.dwatchfound',[
+      A('t.solid',solid),
+      dispatch('v.dwatchcount',slots,(i:number)=>[
+        xyz.map(a=>A(`v.dwatch${i}${a}`,`t.block${a}`)),A(`v.dwatch${i}s`,'t.solid')
+      ]),
+      A('v.dwatchsolid','v.dwatchsolid||t.solid'),
+      A('v.dwatchcount','v.dwatchcount+1')
+    ])
+  ];
+  return {
+    build:[
+      A('v.dwatchcount',0),A('v.dwatchsolid',0),A('v.dwatchpoint',0),
+      Loop(points.length,[
+        xyz.map((a,k)=>A(`t.block${a}`,`math.floor(((${choose('v.dwatchpoint',points.map(point=>point.position[k]))})+v.dcarry${a})/v.dunits+v.dbase${a})`)),
+        insert,
+        A('t.blocky',`math.floor(((${choose('v.dwatchpoint',points.map(point=>point.position[1]))})+v.dcarryy-(${choose('v.dwatchpoint',points.map(point=>point.radius))})-0.0001)/v.dunits+v.dbasey)`),
+        insert,A('v.dwatchpoint','v.dwatchpoint+1')
+      ]),
+      A('v.dwatchvalid',1)
+    ],
+    check:[
+      A('v.dwatchcursor',0),
+      Loop('v.dwatchcount',[
+        load,A('t.solid',solid),
+        If(`t.solid!=(${read('s')})`,A('v.dchanged',1)),
+        A('v.dwatchcursor','v.dwatchcursor+1')
+      ])
+    ]
+  };
+}

@@ -6,7 +6,9 @@ import { executor } from './ragdoll/preview/evaluator.js';
 import { testMath } from './ragdoll/core/program.mjs';
 import { modelRotation, rotate } from './ragdoll/core/math.mjs';
 import { isTerrainBlockSolid } from './terrain';
-import { activeFields, sampleFields } from './fields';
+import { activeFields, effectiveField, spatialField, sampleFields } from './fields';
+import { sleepTerrainWatch } from './deformable-cache';
+import { specializeNodes } from './specialize';
 import { compileRigidScene } from './rigid';
 import { selfCollisionProgram } from './self-collision';
 import { pointCollisionProgram, surfaceCollisionProgram } from './surface-collision';
@@ -88,7 +90,8 @@ const worldPoint=(index:number,point:number[],k:number)=>`v.dft${index}${xyz[k]}
 
 export function deformableProgram(scene:DeformableScene) {
   const {points,links,tets,tiles,owners,document}=scene;
-  const fields=activeFields(document);
+  const weights=(owner:number)=>owners[owner].config.cloth.enabled?owners[owner].config.cloth.fieldWeights:owners[owner].config.softBody.fieldWeights;
+  const fields=activeFields(document).filter(field=>owners.some((owner,i)=>effectiveField(field,document,weights(i),owner.config.interactions)));
   const groupNames=new Map(scene.bindings.map(b=>[b.uuid,b.name]));
   const fieldBones=fields.map(field=>field.parentGroupUuid?groupNames.get(field.parentGroupUuid):undefined);
   const bones=[...new Set([...points.map(p=>p.bone),...owners.map(o=>o.bone),...scene.colliders.map(c=>c.bone),...fieldBones.filter((b):b is string=>!!b)])];
@@ -110,6 +113,25 @@ export function deformableProgram(scene:DeformableScene) {
   const stepTarget=(point:Point,i:number,a:string)=>point.attachment?anchor(i,a)
     :`math.lerp(${oldAnchor(i,a)},${anchor(i,a)},(v.dstep+1)/v.dsteps)`;
   const ownerScale=(owner:number)=>`v.dfs${boneIndex.get(owners[owner].bone)}`;
+  const terrainPoints=points.flatMap((point,i)=>fixed(point)||owners[point.owner].config.cloth.enabled&&!owners[point.owner].config.cloth.collisions.enabled?[]:[i]);
+  const watch=sleepTerrainWatch(terrainPoints.map(i=>({position:xyz.map(a=>p(i,a)),radius:`${n(points[i].radius)}*${ownerScale(points[i].owner)}`})),solid);
+  const driven=(point:Point)=>!point.passive&&(point.pin>0||owners[point.owner].config.softBody.enabled&&owners[point.owner].config.softBody.useGoal);
+  const translationAnchor=points.findIndex(point=>driven(point)&&!point.attachment);
+  const translationControl=translationAnchor<0?'0':(()=>{
+    const point=points[translationAnchor],s=owners[point.owner].config.softBody;
+    return point.pin>0?`${n(point.pin)}*${control(point.owner,'pin')}>0`:
+      `${n(Math.min(s.goalStrengthMax,Math.max(s.goalStrengthMin,s.goalStrengthDefault*point.goal))*s.goalStiffness)}*${control(point.owner,'goal')}>0`;
+  })();
+  // Constants depending only on frame parameters, never on a solver iterate.
+  const constants:any[]=[];
+  const sharedConstants=new Map<string,string>();
+  const shared=(value:string)=>{
+    if(!sharedConstants.has(value)){
+      const name=`v.dconstant${sharedConstants.size}`;sharedConstants.set(value,name);constants.push(A(name,value));
+    }
+    return sharedConstants.get(value)!;
+  };
+  const uniformForces=new Map<string,ReturnType<typeof sampleFields>>();
   const fieldCapture=fields.map((field,i)=>{
     const parentBone=fieldBones[i],parent=parentBone===undefined?undefined:boneIndex.get(parentBone);
     const position=[-field.position[0],field.position[1],field.position[2]];
@@ -127,8 +149,18 @@ export function deformableProgram(scene:DeformableScene) {
     ];
   });
   const fieldAcceleration=(point:Point,i:number)=>{
-    const owner=owners[point.owner],weights=owner.config.cloth.enabled?owner.config.cloth.fieldWeights:owner.config.softBody.fieldWeights;
-    return sampleFields(fields,'v.dfield',xyz.map(a=>p(i,a)),point.mass,weights,'q.life_time','t.field','1',
+    const owner=owners[point.owner];
+    const applicable=fields.filter(field=>effectiveField(field,document,weights(point.owner),owner.config.interactions));
+    if(applicable.length&&applicable.every(field=>!spatialField(field)&&!(field.fieldType==='drag'&&field.quadraticDrag))){
+      const key=`${point.owner}:${point.mass}`;
+      if(!uniformForces.has(key)){
+        const force=sampleFields(fields,'v.dfield',['0','0','0'],point.mass,weights(point.owner),'q.life_time',
+          `v.duniform${uniformForces.size}`,'1',['0','0','0'],owner.config.interactions,document);
+        constants.push(force.nodes);uniformForces.set(key,{...force,nodes:[]});
+      }
+      return uniformForces.get(key)!;
+    }
+    return sampleFields(fields,'v.dfield',xyz.map(a=>p(i,a)),point.mass,weights(point.owner),'q.life_time','t.field','1',
       xyz.map(a=>`${velocity(i,a)}/v.dunits`),owner.config.interactions,document);
   };
   const capture=[
@@ -170,32 +202,68 @@ export function deformableProgram(scene:DeformableScene) {
       A('v.dacc',0),A('v.dquiet',0),A('v.dsleep',0),A('v.dready',1)
     ]),
     ownerOrder.map(i=>attachedAnchors(i,true)),
+    xyz.map(a=>A(`v.dcarry${a}`,translationAnchor<0?0:
+      `v.dsleep&&(${translationControl})?${anchor(translationAnchor,a)}-${oldAnchor(translationAnchor,a)}:0`)),
     // Compare animated pin/goal targets and colliders, not the simulated positions.
     A('v.dchanged',0),
-    points.map((point,i)=>!point.passive&&(point.pin || owners[point.owner].config.softBody.enabled&&owners[point.owner].config.softBody.useGoal)
-      ?xyz.map(a=>A('v.dchanged',`math.max(v.dchanged,math.abs(${anchor(i,a)}-${oldAnchor(i,a)}))`)):[]),
+    points.map((point,i)=>driven(point)
+      ?xyz.map(a=>A('v.dchanged',`math.max(v.dchanged,math.abs(${anchor(i,a)}-${oldAnchor(i,a)}-v.dcarry${a}))`)):[]),
     scene.colliders.map((c,i)=>[
       If(`v.dfh${boneIndex.get(c.bone)}!=v.dlasthidden${i}`,A('v.dchanged',1)),
       A(`v.dlasthidden${i}`,`v.dfh${boneIndex.get(c.bone)}`),
       [...xyz.flatMap(a=>[`t${i}${a}`,`h${i}${a}`]),...[0,1,2].flatMap(k=>[0,1,2].map(j=>`r${i}${k}${j}`))].map(k=>[
-      A('v.dchanged',`math.max(v.dchanged,math.abs(v.dc${k}-v.dlastc${k}))`),A(`v.dlastc${k}`,`v.dc${k}`)])
+      A('v.dchanged',`math.max(v.dchanged,math.abs(v.dc${k}-v.dlastc${k}${k[0]==='t'?`-v.dcarry${k.slice(-1)}`:''}))`),A(`v.dlastc${k}`,`v.dc${k}`)])
     ]),
-    points.map((point,i)=>fixed(point)||owners[point.owner].config.cloth.enabled&&!owners[point.owner].config.cloth.collisions.enabled?[]:[
-      terrainProbe(i,`${n(point.radius)}*${ownerScale(point.owner)}`),
+    // Preserve active-frame terrain/quiet semantics. Sleeping frames poll one
+    // exact registry of unique cells instead of repeating per-particle probes.
+    If('!v.dsleep',terrainPoints.map(i=>[
+      terrainProbe(i,`${n(points[i].radius)}*${ownerScale(points[i].owner)}`),
       If(`t.solid!=v.dterrain${i}`,A('v.dchanged',1)),A(`v.dterrain${i}`,'t.solid')
+    ])),
+    // Field dependency signatures avoid re-sampling every sleeping particle.
+    // Uniform fields ignore translation; spatial fields compare relative
+    // translation. Time-varying fields are never treated as constant.
+    fields.map((field,i)=>[
+      field.fieldType==='turbulence'||field.fieldType==='wind'&&field.noiseAmount
+        ?If('v.dsleep&&q.life_time!=v.dfieldtime',A('v.dchanged',1)):[],
+      [...xyz.map(a=>'a'+a),...(spatialField(field)?xyz.map(a=>'p'+a):[])].map(key=>[
+        If(`v.dsleep&&math.abs(v.dfield${i}${key}-v.dlastfield${i}${key}${key[0]==='p'?`-v.dcarry${key[1]}`:''})>0.0000001`,A('v.dchanged',1)),
+        A(`v.dlastfield${i}${key}`,`v.dfield${i}${key}`)
+      ])
     ]),
-    // As in ClothPhysics.wake(), compare the environment with the last solved
-    // step. Constant wind can settle; only a changed force wakes a sleeping grid.
-    fields.length?If('v.dsleep',points.map((point,i)=>{
-      if(fixed(point))return [];
-      const force=fieldAcceleration(point,i);
-      return [force.nodes,xyz.map((a,k)=>A('v.dchanged',`math.max(v.dchanged,math.abs(${force.acceleration[k]}-v.dlastforce${i}${a}))`))];
-    })):[],
+    fields.some(field=>field.fieldType==='turbulence'||field.fieldType==='wind'&&field.noiseAmount)
+      ?A('v.dfieldtime','q.life_time'):[],
+    If('v.dsleep',[
+      // An injected velocity or particle displacement is an external impulse,
+      // not an unchanged sleeping pose.
+      points.map((point,i)=>point.passive?[]:If(xyz.map(a=>
+        `math.abs(${velocity(i,a)})>0.0000001||math.abs(${p(i,a)}-v.dcachedp${i}${a})>0.0000001`).join('||'),A('v.dchanged',1))),
+      If('v.dchanged>0.0000001',A('v.dchanged',1)),
+      If('v.dwatchvalid',watch.check),
+      If('math.abs(v.dcarryx)+math.abs(v.dcarryy)+math.abs(v.dcarryz)>0',[
+        // A translated grid that touches world terrain must solve contacts.
+        // Empty-space translation can keep its exact settled deformation.
+        If('v.dwatchsolid',A('v.dchanged',1),[
+          watch.build,If('v.dwatchsolid',A('v.dchanged',1))
+        ])
+      ])
+    ]),
     If('v.dchanged>0.001',[A('v.dsleep',0),A('v.dquiet',0)]),
+    If('v.dsleep',[
+      If('math.abs(v.dcarryx)+math.abs(v.dcarryy)+math.abs(v.dcarryz)>0',
+        points.map((point,i)=>point.passive?[]:xyz.map(a=>[
+          A(p(i,a),`${p(i,a)}+v.dcarry${a}`),A(`v.dq${i}${a}`,`v.dq${i}${a}+v.dcarry${a}`),
+          A(oldAnchor(i,a),`${oldAnchor(i,a)}+v.dcarry${a}`),A(`v.dcachedp${i}${a}`,p(i,a))
+        ])))
+    ],[xyz.map(a=>A(`v.dcarry${a}`,0)),A('v.dwatchvalid',0),A('v.dcachevalid',0)]),
+    A('v.drenderdirty','!v.dsleep||!v.dcachevalid||v.dcy!=v.drendercy||v.dsy!=v.drendersy'),
     A('v.dacc',`math.min(v.dacc+math.clamp(q.delta_time,0,0.1)*${n(document.world.timeScale)},${n(dt*6)})`),
     A('v.dsteps',`math.min(6,math.floor((v.dacc+0.00000001)/${n(dt)}))`),
     A('v.dacc',`v.dacc-v.dsteps*${n(dt)}`),A('v.dstep',0),
-    owners.map((o,i)=>A(`v.dh${i}`,`${dt*(o.config.softBody.enabled?o.config.softBody.speed:1)}*(${control(i,'active')}>=0.5)`))
+    owners.map((o,i)=>A(`v.dh${i}`,`${dt*(o.config.softBody.enabled?o.config.softBody.speed:1)}*(${control(i,'active')}>=0.5)`)),
+    // Filled below while constructing kernels, and flattened after all shared
+    // expressions have been registered.
+    constants
   ];
   const integrate=points.map((point,i)=>{
     if(point.passive)return [];
@@ -204,6 +272,10 @@ export function deformableProgram(scene:DeformableScene) {
     const drag=`${n((cloth?c.airDamping:s.aeroFactor)*point.damping)}*${control(point.owner,'damping')}`;
     const force=fieldAcceleration(point,i);
     const dragTotal=`(${drag})+${fields.length?force.drag:'0'}`;
+    const uniform=!fields.length||force.nodes.length===0;
+    const dragValue=uniform?shared(dragTotal):'t.drag';
+    const decay=uniform?shared(`math.exp(-${dragValue}*${h})`):'t.decay';
+    const forceDt=uniform?shared(`${dragValue}>0.000001?(1-${decay})/${dragValue}:${h}`):'t.force_dt';
     return [
       xyz.map(a=>A(`v.dq${i}${a}`,p(i,a))),
       If(hardPin(point),xyz.map(a=>[
@@ -214,26 +286,28 @@ export function deformableProgram(scene:DeformableScene) {
         // for each coordinate. Drag is exponential damping, so large valid
         // coefficients cannot reverse or explode particle speed.
         fields.length?force.nodes:[],
-        A('t.drag',dragTotal),A('t.decay',`math.exp(-t.drag*${h})`),
-        A('t.force_dt',`t.drag>0.000001?(1-t.decay)/t.drag:${h}`),
+        uniform?[]:[A('t.drag',dragTotal),A('t.decay',`math.exp(-t.drag*${h})`),
+          A('t.force_dt',`t.drag>0.000001?(1-t.decay)/t.drag:${h}`)],
         xyz.map((a,k)=>[
-        fields.length?A(`v.dlastforce${i}${a}`,force.acceleration[k]):[],
-        A(velocity(i,a),`${velocity(i,a)}*t.decay+(${n(gravity[k]*weight)}+${fields.length?force.acceleration[k]:'0'})*v.dunits*t.force_dt`),
+        A(velocity(i,a),`${velocity(i,a)}*${decay}+(${n(gravity[k]*weight)}+${fields.length?force.acceleration[k]:'0'})*v.dunits*${forceDt}`),
         A(p(i,a),`${p(i,a)}+${velocity(i,a)}*${h}`)
       ])]))
     ];
   });
   const linkConstraint=(link:Link)=>{
     const {a,b,owner}=link, wa=invMass[a],wb=invMass[b];
-    if(!wa&&!wb)return [];
+    if(!wa&&!wb||!link.pull&&!link.push||a===b)return [];
+    const rest=shared(`${n(link.length)}*${ownerScale(owner)}`);
+    const alpha=(k:number)=>k?shared(`v.dh${owner}>0?1/(${n(k)}*100*v.dh${owner}*v.dh${owner}):0`):'0';
+    const pull=alpha(link.pull),push=alpha(link.push);
+    // Sum the same emitted operands; do not round the sum a second time.
+    const mass=typeof wa==='number'&&typeof wb==='number'?String(Number(n(wa))+Number(n(wb))):`${n(wa)}+${n(wb)}`;
     return [
       xyz.map(k=>A(`t.d${k}`,`${p(b,k)}-${p(a,k)}`)),
       A('t.len',`math.max(${length('t.d')},0.000001)`),
-      A('t.rest',`${n(link.length)}*${ownerScale(owner)}`),
-      A('t.k',`t.len>t.rest?${n(link.pull)}:${n(link.push)}`),
-      If(`t.k>0&&v.dh${owner}>0&&(${n(wa)}+${n(wb)})>0`,[
-        A('t.alpha',`1/(t.k*100*v.dh${owner}*v.dh${owner})`),
-        A('t.correction',`(t.len-t.rest)/(t.len*(${n(wa)}+${n(wb)}+t.alpha))`),
+      A('t.rest',rest),
+      If(`${link.pull&&link.push?'1':link.pull?'t.len>t.rest':'t.len<=t.rest'}&&(${mass})>0`,[
+        A('t.correction',`(t.len-t.rest)/(t.len*(${mass}+(${pull===push?pull:`t.len>t.rest?${pull}:${push}`})))`),
         xyz.map(k=>[wa?A(p(a,k),`${p(a,k)}+t.d${k}*t.correction*${n(wa)}`):[],
           wb?A(p(b,k),`${p(b,k)}-t.d${k}*t.correction*${n(wb)}`):[]])
       ])
@@ -243,8 +317,10 @@ export function deformableProgram(scene:DeformableScene) {
   // This is the scalar Molang adaptation; the reference algorithm is not a cape feature.
   const volumeConstraint=(tet:Tet)=>{
     const stiffness=Math.min(1,owners[tet.owner].config.softBody.volumeStiffness*tet.ids.reduce((sum,i)=>sum+points[i].stiffness,0)/4);
-    if(!stiffness)return [];
+    if(!stiffness||tet.ids.every(id=>invMass[id]===0))return [];
     const order=[[1,3,2],[0,2,3],[0,3,1],[0,1,2]],h=`v.dh${tet.owner}`;
+    const rest=shared(`(${n(-tet.volume)})*math.pow(${ownerScale(tet.owner)},3)`);
+    const compliance=stiffness===1?'0':shared(`${h}>0?${n((1-stiffness)/stiffness*Math.abs(tet.volume)*.01)}/(${h}*${h}):0`);
     return [
       order.map(([a,b,c],j)=>[
         xyz.map(k=>A(`t.a${k}`,`${p(tet.ids[b],k)}-${p(tet.ids[a],k)}`)),
@@ -257,8 +333,8 @@ export function deformableProgram(scene:DeformableScene) {
       If(`t.weight>0.00000001&&${h}>0`,[
         // yawMap includes a Z reflection (determinant -1), so the oriented
         // rest volume changes sign at the model -> simulation boundary.
-        A('t.correction',`-(t.volume-(${n(-tet.volume)})*math.pow(${ownerScale(tet.owner)},3))/(t.weight+${n((1-stiffness)/stiffness*Math.abs(tet.volume)*.01)}/(${h}*${h}))`),
-        tet.ids.map((id,j)=>xyz.map(k=>A(p(id,k),`${p(id,k)}+t.g${j}${k}*t.correction*${n(invMass[id])}`)))
+        A('t.correction',`-(t.volume-${rest})/(t.weight+${compliance})`),
+        tet.ids.map((id,j)=>invMass[id]===0?[]:xyz.map(k=>A(p(id,k),`${p(id,k)}+t.g${j}${k}*t.correction*${n(invMass[id])}`)))
       ])
     ];
   };
@@ -267,7 +343,8 @@ export function deformableProgram(scene:DeformableScene) {
     const s=owners[point.owner].config.softBody,goal=s.enabled&&s.useGoal?Math.min(s.goalStrengthMax,Math.max(s.goalStrengthMin,s.goalStrengthDefault*point.goal))*s.goalStiffness:0;
     if(!point.pin&&!goal)return [];
     const stiffness=point.pin>0?`${n(point.pin)}*${control(point.owner,'pin')}`:`${n(goal)}*${control(point.owner,'goal')}`;
-    return [A('t.goal',stiffness),xyz.map(a=>A(p(i,a),`${p(i,a)}+(${stepTarget(point,i,a)}-${p(i,a)})*(t.goal>=1?1:1-math.exp(-t.goal*v.dh${point.owner}*12))`))];
+    const factor=shared(`(${stiffness})>=1?1:1-math.exp(-(${stiffness})*v.dh${point.owner}*12)`);
+    return xyz.map(a=>A(p(i,a),`${p(i,a)}+(${stepTarget(point,i,a)}-${p(i,a)})*${factor}`));
   });
   const contacts=points.map((point,i)=>{
     const owner=owners[point.owner],cloth=owner.config.cloth.enabled,c=owner.config.cloth;
@@ -319,21 +396,23 @@ export function deformableProgram(scene:DeformableScene) {
     ]);
   });
   const dampLinks=links.filter(l=>l.damping>0||l.compressionDamping>0).map(l=>{
-    const a=l.a,b=l.b,wa=invMass[a],wb=invMass[b];if(!wa&&!wb)return [];
+    const a=l.a,b=l.b,wa=invMass[a],wb=invMass[b];if(!wa&&!wb||a===b)return [];
+    const factor=(coefficient:number)=>shared(`1-math.exp(-${l.damping===l.compressionDamping?String(coefficient):n(coefficient)}*${control(l.owner,'damping')}*v.dh${l.owner})`);
+    const pull=factor(l.damping),push=factor(l.compressionDamping);
+    const amount=pull===push?pull:`t.norm>${shared(`${n(l.length)}*${ownerScale(l.owner)}`)}?${pull}:${push}`;
     return [
       xyz.map(k=>A(`t.d${k}`,`${p(b,k)}-${p(a,k)}`)),normalize('t.d'),
-      A('t.coefficient',l.damping===l.compressionDamping?l.damping:`t.norm>${n(l.length)}*${ownerScale(l.owner)}?${n(l.damping)}:${n(l.compressionDamping)}`),
       A('t.speed',xyz.map(k=>`(${velocity(b,k)}-${velocity(a,k)})*t.d${k}`).join('+')),
-      A('t.damp',`t.speed*(1-math.exp(-t.coefficient*${control(l.owner,'damping')}*v.dh${l.owner}))/math.max(${n(wa)}+${n(wb)},0.000001)`),
+      A('t.damp',`t.speed*(${amount})/math.max(${n(wa)}+${n(wb)},0.000001)`),
       xyz.map(k=>[wa?A(velocity(a,k),`${velocity(a,k)}+t.d${k}*t.damp*${n(wa)}`):[],
         wb?A(velocity(b,k),`${velocity(b,k)}-t.d${k}*t.damp*${n(wb)}`):[]])
     ];
   });
-  const integrateStage=flat([points.map((point,i)=>point.passive?[]:A(`v.dtouch${i}`,0)),
+  const integrateStage=specializeNodes([points.map((point,i)=>point.passive?[]:A(`v.dtouch${i}`,0)),
     ownerOrder.map(owner=>[attachedAnchors(owner),points.map((point,i)=>point.owner===owner?integrate[i]:[])]),
     A('v.diteration',0)]);
-  const solveStage=flat([solve,A('v.diteration','v.diteration+1')]);
-  const endStage=flat([selfCollisionProgram(scene,boneIndex,invMass),
+  const solveStage=specializeNodes([solve,A('v.diteration','v.diteration+1')]);
+  const endStage=specializeNodes([selfCollisionProgram(scene,boneIndex,invMass),
       ownerOrder.map(i=>[attachedAnchors(i),attachPins(i)]),velocities,dampLinks,
       A('t.motion',0),
       points.map((point,i)=>fixed(point)?[]:xyz.map(a=>A('t.motion',`math.max(t.motion,math.abs(${p(i,a)}-v.dq${i}${a}))`))),
@@ -355,20 +434,40 @@ export function deformableProgram(scene:DeformableScene) {
     ];
   };
   const finish=[
+    If('v.drenderdirty',[
     // Convert world-space simulated points back into this actor's model frame.
     ownerOrder.map(owner=>[
       points.map((point,i)=>point.owner===owner&&!point.passive?renderPoint(point,i):[]),
       points.map((point,i)=>point.owner===owner&&point.passive?renderPoint(point,i):[])
     ]),
     tiles.map((tile,i)=>fitTile(tile,i)),
-    If('v.dsteps>0',points.map((point,i)=>point.passive?[]:xyz.map(a=>A(oldAnchor(i,a),anchor(i,a)))))
+    ],[
+      // Rigid translation changes only the output translation, not the SVD.
+      xyz.map(a=>A(`t.d${a}`,`v.dcarry${a}-(v.dorigin${a}-v.drenderorigin${a})`)),
+      If('math.abs(t.dx)+math.abs(t.dy)+math.abs(t.dz)>0',[
+        A('t.shiftx','v.dcy*t.dx+v.dsy*t.dz'),A('t.shifty','t.dy'),A('t.shiftz','v.dsy*t.dx-v.dcy*t.dz'),
+        // Debug picking and attachment consumers also read render points.
+        // Translate their cached coordinates; do not recompute the fit.
+        points.map((_,i)=>xyz.map(a=>A(`v.dr${i}${a}`,`v.dr${i}${a}+t.shift${a}`))),
+        tiles.map((_,i)=>xyz.map(a=>A(output(i,'p'+a),`${output(i,'p'+a)}+t.shift${a}`)))
+      ])
+    ]),
+    xyz.map(a=>A(`v.drenderorigin${a}`,`v.dorigin${a}`)),A('v.drendercy','v.dcy'),A('v.drendersy','v.dsy'),
+    If('v.dsteps>0&&v.drenderdirty',points.map((point,i)=>point.passive?[]:xyz.map(a=>A(oldAnchor(i,a),anchor(i,a))))),
+    If('v.dsleep&&!v.dcachevalid',[
+      points.map((point,i)=>point.passive?[]:xyz.map(a=>A(`v.dcachedp${i}${a}`,p(i,a)))),A('v.dcachevalid',1)
+    ]),
+    If('v.dsleep&&!v.dwatchvalid',[xyz.map(a=>A(`v.dcarry${a}`,0)),watch.build])
   ];
-  const nodes=flat([capture,Loop(6,[If('v.dstep<v.dsteps',step)]),finish]);
+  // If() eagerly flattens its body, so guard the completed constants only now.
+  capture[capture.length-1]=If('!v.dsleep',constants);
+  const captureStage=specializeNodes(capture),finishStage=specializeNodes(finish);
+  const nodes=flat([captureStage,Loop(6,[If('v.dstep<v.dsteps',step)]),finishStage]);
   const written=new Set<string>();
   const visit=(nodes:any[])=>nodes.forEach(node=>{if(node.kind==='set'&&node.name.startsWith('v.'))written.add(node.name);else if(node.kind==='if'){visit(node.yes);visit(node.no);}else if(node.kind==='loop')visit(node.body);});
   visit(nodes);
   return {initialize:[...written].map(name=>A(name,0)),frameChunks:[nodes],bones,boneIndex,
-    phases:{capture:flat(capture),integrate:integrateStage,solve:solveStage,end:endStage,finish:flat(finish),iterations}};
+    phases:{capture:captureStage,integrate:integrateStage,solve:solveStage,end:endStage,finish:finishStage,iterations}};
 }
 
 /** ClothPhysics cell(): closed-form 2×2 SVD, split rotation / scale / rotation.

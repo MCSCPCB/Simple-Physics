@@ -5,8 +5,19 @@ import { modelRotation, rotate } from './ragdoll/core/math.mjs';
 import type { Geometry } from './rigid';
 
 const xyz=axes as string[];
+export const effectiveField=(field:ForceFieldObject,document?:PhysicsProjectDocument,weights?:FieldWeights,interactions?:GroupPhysicsData['interactions'])=>
+  (!weights||weights.all*weights[field.fieldType]!==0)&&
+  (!interactions?.filterFields||interactions.fieldIds.includes(field.id))&&
+  !!(field.strength||field.fieldType==='drag'&&field.quadraticDrag||field.fieldType==='wind'&&field.flow||
+    field.fieldType==='vortex'&&field.vortexInflow||document&&hasParameter(document,field.id,'field_strength'));
 export const activeFields=(document:PhysicsProjectDocument)=>document.virtualObjects.filter(
-  (v):v is ForceFieldObject=>v.kind==='force_field'&&v.enabled&&v.affectLocation);
+  (v):v is ForceFieldObject=>v.kind==='force_field'&&v.enabled&&v.affectLocation&&effectiveField(v,document));
+
+/** A uniform wind/plane force/linear drag has no positional dependency. */
+export const spatialField=(field:ForceFieldObject)=>
+  !!(field.falloffPower||field.useMaxDistance||field.falloffType==='cone'||field.useAxialDistance||
+    field.fieldType==='wind'&&field.noiseAmount||field.fieldType==='force'&&field.shape!=='plane'||
+    field.fieldType==='vortex'||field.fieldType==='turbulence');
 
 /** Shared scalar field equations. Coordinates and distances are model units;
  * acceleration is m/s², point/line/plane force is N, and drag is s⁻¹.
@@ -20,12 +31,10 @@ export function sampleFields(
   const nodes:any[]=[...xyz.map(a=>A(`${out}a${a}`,0)),A(`${out}drag`,0)];
   fields.forEach((field,f)=>{
     const weight=weights?weights.all*weights[field.fieldType]:1;
-    if(interactions?.filterFields&&!interactions.fieldIds.includes(field.id))return;
+    if(!effectiveField(field,document,weights,interactions))return;
     const strength=document?parameter(document,field.id,'field_strength',field.strength):String(field.strength);
-    if(!weight||!field.strength&&!field.quadraticDrag&&!(field.fieldType==='wind'&&field.flow)&&!(field.fieldType==='vortex'&&field.vortexInflow)&&
-      !(document&&hasParameter(document,field.id,'field_strength')))return;
     const frame=`${framePrefix}${f}`,d=`${out}d`,r=`${out}r`;
-    nodes.push(
+    if(spatialField(field))nodes.push(
       xyz.map((a,k)=>A(`${d}${a}`,`((${position[k]})-${frame}p${a})/(${coordinateScale})`)),
       A(`${out}distance`,`math.sqrt(${dot(d,d)})`),
       A(`${out}axial`,dot(d,`${frame}a`)),
