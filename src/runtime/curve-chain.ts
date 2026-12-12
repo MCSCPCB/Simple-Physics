@@ -1,6 +1,7 @@
 /**
  * Reference-driven, quasi-static curve chains. No velocities, elapsed-time input,
- * previous-frame shape, hidden constraint relaxation, or generated bones.
+ * previous-frame shape or hidden constraint relaxation. Serial meshes use
+ * scale-only children so stretching cannot shear the following joint.
  * The same scalar AST executes in the offline preview and in exported Molang.
  */
 import type { CurveChainConfig, CurveChainDiagnostics, CurveChainEndpoint, CurveChainFrame,
@@ -18,6 +19,8 @@ import { executor } from './ragdoll/preview/evaluator.js';
 import { testMath } from './ragdoll/core/program.mjs';
 import type { SimulationSnapshot } from './history';
 import { bakeSamples, type BakeOptions } from './bake';
+import { specializeNodes } from './specialize';
+import { expressionCompactor } from './expression-compact';
 
 const axes=['x','y','z'];
 const add=(a:Vec3,b:Vec3):Vec3=>a.map((v,i)=>v+b[i]) as Vec3;
@@ -129,15 +132,17 @@ export function recordCurveChainPose(c:CurveChainConfig,geometry:Geometry,bindin
 export interface CurveChainEntry {
   groupUuid:string; config:CurveChainConfig; bones:string[]; parents:(string|undefined)[];
   startParent:string;endParent:string;scale:number;features:number[][];
-  localPoints:Vec3[][];lengths:number[][];bindLengths:number[];offsets:number[][][];driver:number;
+  localPoints:Vec3[][];lengths:number[][];bindLengths:number[];offsets:number[][][];driver:number;meshBones:string[][];
+  twistPreferences:number[];
 }
 export interface CurveChainScene {
-  document:PhysicsProjectDocument;geometry:Geometry;bindings:BoneBinding[];
+  document:PhysicsProjectDocument;sourceGeometry:Geometry;geometry:Geometry;bindings:BoneBinding[];
   chains:CurveChainEntry[];warnings:string[];
+  meshHelpers:Array<{name:string;source:string}>;
 }
 
-/** Bishop frames, with an end-normal twist distributed by arc length. */
-function sectionFrames(points:Vec3[],start:CurveChainFrame,end:CurveChainFrame):CurveChainFrame[] {
+/** Bishop transport and the signed end-normal rotation, in radians. */
+function transportedSections(points:Vec3[],start:CurveChainFrame,end:CurveChainFrame) {
   const tangents=points.slice(1).map((p,i)=>unit(sub(p,points[i]))),normals:Vec3[]=[];
   let n=orthogonal(tangents[0],start.normal);
   tangents.forEach((t,i)=>{
@@ -150,9 +155,19 @@ function sectionFrames(points:Vec3[],start:CurveChainFrame,end:CurveChainFrame):
   });
   const last=tangents.length-1,target=orthogonal(tangents[last],end.normal);
   const twist=Math.atan2(dot(tangents[last],cross(normals[last],target)),dot(normals[last],target));
-  const distances=[0];for(let i=1;i<tangents.length;i++)distances[i]=distances[i-1]+Math.hypot(...sub(points[i],points[i-1]));
+  return {tangents,normals,twist};
+}
+/** Uniform material twist uses rest edge-centre distances (DER §5.1), as in
+ * tie-pilot-hose-model.twistWeights; stretching does not redistribute roll. */
+function twistWeights(lengths:number[]) {
+  const distances=[0];for(let i=1;i<lengths.length;i++)distances[i]=distances[i-1]+(lengths[i-1]+lengths[i])/2;
+  return distances.map(d=>d/Math.max(1e-9,distances[distances.length-1]));
+}
+function sectionFrames(points:Vec3[],start:CurveChainFrame,end:CurveChainFrame):CurveChainFrame[] {
+  const {tangents,normals,twist}=transportedSections(points,start,end);
+  const weights=twistWeights(points.slice(1).map((p,i)=>Math.hypot(...sub(p,points[i]))));
   return tangents.map((t,i)=>{
-    const a=twist*distances[i]/Math.max(1e-9,distances[last]);
+    const a=twist*weights[i];
     return curveChainFrame(points[i],t,add(mul(normals[i],Math.cos(a)),mul(cross(t,normals[i]),Math.sin(a))));
   });
 }
@@ -195,7 +210,9 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
     const scale=referenceScale(c),features=c.references.map(r=>curveChainFeature(r.calibration.startFrame,r.calibration.endFrame,scale));
     if(features.length===2&&features[0].reduce((s,v,i)=>s+(v-features[1][i])**2,0)<1e-12)
       warnings.push(`${g.groupUuid}：双参考特征退化/重复，确定性使用第一参考`);
-    const localPoints=c.references.map(r=>r.points.map(p=>localPoint(r.startFrame,p)));
+    // The reference lives in the calibrated socket frame. Using the original
+    // segment frame here applies socket calibration twice to the whole curve.
+    const localPoints=c.references.map(r=>r.points.map(p=>localPoint(r.calibration.startFrame,p)));
     const lengths=c.references.map(r=>r.points.slice(1).map((p,i)=>Math.hypot(...sub(p,r.points[i]))));
     // Geometry-to-section offsets belong to the *binding* shape, never to the
     // first animated reference. Otherwise recording a posed/bent chain would
@@ -216,7 +233,17 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
       const q=frames.get(name).q;
       return [[1,0,0],[0,1,0],[0,0,1]].map(a=>localVector(sections[i],rotate(q,a)));
     });
-    return {groupUuid:g.groupUuid,config:c,bones:targetBones,parents,startParent,endParent,scale,features,localPoints,lengths,bindLengths,offsets,driver:0};
+    const correction=correctionMatrix(lengths[0],c.shapeRetention),last=targetBones.length;
+    const twistPreferences=c.references.map((r,ri)=>{
+      const start=curveChainFrame([0,0,0],[0,1,0],[1,0,0]),end=relativeFrame(r.calibration.startFrame,r.calibration.endFrame);
+      const targets=[start.position,[0,c.startEndpoint.fixedLength,0] as Vec3,
+        sub(end.position,mul(end.tangent,c.endEndpoint.fixedLength)),end.position];
+      const deltas=[0,1,last-1,last].map((id,j)=>sub(targets[j],localPoints[ri][id]));
+      const corrected=localPoints[ri].map((p,i)=>p.map((v,k)=>v+correction[i].reduce((s,w,j)=>s+w*deltas[j][k],0)) as Vec3);
+      return transportedSections(corrected,start,end).twist*180/Math.PI;
+    });
+    return {groupUuid:g.groupUuid,config:c,bones:targetBones,parents,startParent,endParent,scale,features,localPoints,lengths,bindLengths,offsets,driver:0,
+      meshBones:targetBones.map(()=>[]),twistPreferences};
   });
   const drivers=new Map<string,number>();
   chains.forEach((chain,i)=>{
@@ -228,25 +255,76 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
       driver.config.references.some((r,j)=>Math.abs(r.recordedTime-chain.config.references[j].recordedTime)>1e-6))
       throw new Error(`driveGroup ${key} 的参考数量/录制时间必须按相同姿态顺序对齐`);
   });
-  return {document,geometry,bindings,chains,warnings};
+  const generated=clone(geometry),meshHelpers:CurveChainScene['meshHelpers']=[];
+  const used=new Set(generated.bones.map(b=>b.name.toLowerCase()));
+  for(const chain of chains)if(chain.config.mode==='chain')chain.bones.forEach((name,i)=>{
+    const bone=generated.bones.find(b=>b.name===name)!;
+    const longAxis=chain.offsets[i].findIndex(col=>Math.abs(col[1])>.999999);
+    if(longAxis<0){
+      warnings.push(`${name}：段方向没有对齐骨骼局部轴，无法仅用缩放子骨骼表示伸长`);
+      return;
+    }
+    // Reuse original mesh-only children when available (the pilot pack uses
+    // this layout already). Never scale the joint itself or the next segment.
+    chain.meshBones[i]=generated.bones.filter(child=>child.parent===name&&child.cubes?.length&&
+      !generated.bones.some(b=>b.parent===child.name)&&
+      (child.rotation??[0,0,0]).every(v=>v===0)&&
+      JSON.stringify(child.pivot??[0,0,0])===JSON.stringify(bone.pivot??[0,0,0])).map(b=>b.name);
+    if(!bone.cubes?.length)return;
+    let helper=name+'_physics_mesh',suffix=1;
+    while(used.has(helper.toLowerCase()))helper=name+'_physics_mesh'+suffix++;
+    used.add(helper.toLowerCase());
+    generated.bones.push({name:helper,parent:name,pivot:clone(bone.pivot??[0,0,0]),cubes:bone.cubes,
+      ...(bone.material?{material:bone.material}:{}),...(bone.inflate?{inflate:bone.inflate}:{}),
+      ...(bone.mirror!==undefined?{mirror:bone.mirror}:{})});
+    bone.cubes=[];
+    meshHelpers.push({name:helper,source:name});chain.meshBones[i].push(helper);
+  });
+  return {document,sourceGeometry:geometry,geometry:generated,bindings,chains,warnings,meshHelpers};
 }
 
 // Dense authoring-time inverse of I + k D'D. Only its boundary-to-free response
 // is emitted, so runtime correction is O(N), not an iterative temporal filter.
+function bendingMatrix(lengths:number[]):number[][] {
+  const count=lengths.length+1;
+  const m=Array.from({length:count},()=>Array<number>(count).fill(0));
+  for(let i=1;i<count-1;i++){
+    const row=[1/lengths[i-1],-1/lengths[i-1]-1/lengths[i],1/lengths[i]];
+    for(let a=0;a<3;a++)for(let b=0;b<3;b++)m[i-1+a][i-1+b]+=row[a]*row[b];
+  }
+  return m;
+}
 function correctionMatrix(lengths:number[],retention:number):number[][] {
   const count=lengths.length+1,fixed=[0,1,count-2,count-1],free=Array.from({length:count-4},(_,i)=>i+2);
-  const m=Array.from({length:count},(_,i)=>Array.from({length:count},(_,j)=>i===j?1:0 as number));
-  const mean=lengths.reduce((s,l)=>s+l,0)/lengths.length;
-  for(let i=1;i<count-1;i++){
-    const row=[mean/lengths[i-1],-mean/lengths[i-1]-mean/lengths[i],mean/lengths[i]];
-    for(let a=0;a<3;a++)for(let b=0;b<3;b++)m[i-1+a][i-1+b]+=4*retention*row[a]*row[b];
-  }
+  const m=bendingMatrix(lengths).map((row,i)=>row.map((v,j)=>4*retention*v+Number(i===j)));
   const a=free.map(i=>[...free.map(j=>m[i][j]),...fixed.map(j=>-m[i][j])]);
   for(let i=0;i<free.length;i++){
     const d=a[i][i];a[i]=a[i].map(v=>v/d);
     for(let j=0;j<free.length;j++)if(i!==j){const v=a[j][i];a[j]=a[j].map((n,k)=>n-v*a[i][k]);}
   }
   return Array.from({length:count},(_,i)=>fixed.includes(i)?fixed.map(j=>+(i===j)):a[i-2].slice(free.length));
+}
+
+/** Original shapeBending: banded LDL factorization is author-time work;
+ * runtime performs two O(N) substitutions around the preferred curve. */
+function shapeProximal(chain:CurveChainEntry,b:string,free:number[]) {
+  const K=bendingMatrix(chain.lengths[0]),L=free.map(()=>free.map(()=>0)),D:number[]=[];
+  for(let i=0;i<free.length;i++){
+    L[i][i]=1;
+    for(let j=Math.max(0,i-2);j<i;j++)L[i][j]=
+      (1.5*chain.config.shapeRetention*K[free[i]][free[j]]-D.slice(0,j).reduce((s,d,k)=>s+L[i][k]*L[j][k]*d,0))/D[j];
+    D[i]=1+1.5*chain.config.shapeRetention*K[free[i]][free[i]]-D.reduce((s,d,k)=>s+L[i][k]*L[i][k]*d,0);
+  }
+  return [
+    free.map((id,i)=>setVec(`t.cshape${i}_`,axes.map(a=>`${b}p${id}_${a}-${b}preferred${id}_${a}`+
+      free.slice(Math.max(0,i-2),i).map((_,j)=>{const k=Math.max(0,i-2)+j;return `-(${num(L[i][k])})*t.cshape${k}_${a}`;}).join('')))),
+    [...free].reverse().map(id=>{
+      const i=id-2;
+      return setVec(`t.cshape${i}_`,axes.map(a=>`t.cshape${i}_${a}/${num(D[i])}`+
+        free.slice(i+1,i+3).map((_,j)=>`-(${num(L[i+j+1][i])})*t.cshape${i+j+1}_${a}`).join('')));
+    }),
+    free.map((id,i)=>setVec(`${b}p${id}_`,axes.map(a=>`${b}preferred${id}_${a}+t.cshape${i}_${a}`)))
+  ];
 }
 
 const num=(n:number)=>String(Math.abs(n)<1e-14?0:Number(n.toPrecision(14)));
@@ -260,14 +338,18 @@ const mget=(p:string,row:number,col:number)=>`${p}m${row}${col}`;
 const transform=(out:string,m:string,v:string,transpose=false)=>setVec(out,axes.map((_,i)=>
   axes.map((a,j)=>`${mget(m,transpose?j:i,transpose?i:j)}*${v}${a}`).join('+')));
 function frameNodes(name:string,p:string) {
+  const changed=['t','r','s'].flatMap(channel=>axes.map(a=>
+    `t.cb.${channel}.${a}!=${p}${channel==='t'?'p':channel}${a}`)).join('||');
   return [A('t.cb',`q.bone_orientation_trs('${name.toLowerCase()}')`),
+    If(`!v.ccframeReady||${changed}`,[
+    A('v.ccinputChanged',1),setVec(p+'r',axes.map(a=>`t.cb.r.${a}`)),
     setVec(p+'p',axes.map(a=>`t.cb.t.${a}`)),setVec(p+'s',axes.map(a=>`t.cb.s.${a}`)),
     A('t.ca','math.cos(t.cb.r.x)'),A('t.sa','-math.sin(t.cb.r.x)'),
     A('t.cc','math.cos(t.cb.r.z)'),A('t.sc','-math.sin(t.cb.r.z)'),
     A('t.sb','math.sin(t.cb.r.y)'),A('t.cy','math.cos(t.cb.r.y)'),
     [['t.cc*t.cy','t.cc*t.sb*t.sa-t.sc*t.ca','t.cc*t.sb*t.ca+t.sc*t.sa'],
       ['t.sc*t.cy','t.sc*t.sb*t.sa+t.cc*t.ca','t.sc*t.sb*t.ca-t.cc*t.sa'],
-      ['-t.sb','t.cy*t.sa','t.cy*t.ca']].map((r,i)=>r.map((v,j)=>A(mget(p,i,j),v)))];
+      ['-t.sb','t.cy*t.sa','t.cy*t.ca']].map((r,i)=>r.map((v,j)=>A(mget(p,i,j),v)))])];
 }
 function endpointNodes(e:CurveChainEndpoint,parent:string,p:string) {
   const frame=endpointFrame(e);
@@ -312,45 +394,96 @@ function chainKernel(chain:CurveChainEntry,index:number) {
   // Assign boundaries exactly after the correction, including zero-retention.
   fixed.forEach((id,k)=>solve.push(setVec(point(id),targets[k])));
   const movable=(i:number)=>fixed.includes(i)?0:1;
-  const lengths:any[]=[];
-  for(let i=0;i<N;i++){
-    const wa=movable(i),wb=movable(i+1);if(!wa&&!wb)continue;
-    lengths.push(diff('t.cd',point(i+1),point(i)),A('t.cl',norm('t.cd')),
-      If('t.cl<0.000000001',[setVec('t.cd',[0,1e-9,0]),A('t.cl',1e-9)]),
-      A('t.correction',`(t.cl-math.clamp(t.cl,${b}len${i}*${num(c.minStretch)},${b}len${i}*${num(c.maxStretch)}))/math.max(t.cl,0.000000001)/${wa+wb}`),
-      wa?setVec(point(i),axes.map(a=>`${point(i)}${a}+t.cd${a}*t.correction`)):[],
-      wb?setVec(point(i+1),axes.map(a=>`${point(i+1)}${a}-t.cd${a}*t.correction`)):[]);
-  }
+  // Work inside the user's limits, as the original's stretch/angle margins do.
+  // This permits a finite convergence tolerance without relaxing a limit.
+  const margin=Math.min(.01,(c.maxStretch-c.minStretch)/4);
+  const lo=c.minStretch+margin,hi=c.maxStretch-margin;
+  // The fixed socket stub may be much shorter than the flexible segments.
+  // It never receives a correction and must not shrink every solver step.
+  const movableLength=Math.min(...chain.bindLengths.slice(1,-1));
+  // Converge well inside the reserved length margin. The user's outer
+  // interval is unchanged and independently measured on the final output.
+  const lengthTolerance=margin?movableLength*margin*.1:1e-8;
+  // Original hose fitLengths(safety): solve contiguous violated edges as a
+  // tridiagonal system. Local edge-by-edge projection propagates a pull only
+  // one joint per pass and is both slower and less accurate for long hoses.
+  const edges=Array.from({length:N-2},(_,i)=>i+1),free=Array.from({length:N-3},(_,i)=>i+2);
+  const fitLengths=(safety:boolean)=>{
+  const lengths:any[]=[A('t.clengthChanged',0)];
+  for(const i of edges)lengths.push(
+    diff(`t.cu${i}_`,point(i+1),point(i)),A('t.cl2',dotExpr(`t.cu${i}_`,`t.cu${i}_`)),
+    A(`t.cactive${i}`,0),A(`t.crhs${i}`,0),
+    If(safety?`t.cl2<(${b}len${i}*${num(lo)})*(${b}len${i}*${num(lo)})||t.cl2>(${b}len${i}*${num(hi)})*(${b}len${i}*${num(hi)})`:'1',[
+      A('t.clengthChanged',1),A(`t.cactive${i}`,1),A('t.cl','math.sqrt(t.cl2)'),
+      If('t.cl<0.000000001',[setVec(`t.cu${i}_`,[0,1e-9,0]),A('t.cl',1e-9)]),
+      A(`t.crhs${i}`,safety?`t.cl-math.clamp(t.cl,${b}len${i}*${num(lo)},${b}len${i}*${num(hi)})`:`t.cl-${b}len${i}-0.0054*${b}multiplier${i}`),
+      safety?If(`math.abs(t.crhs${i})>${num(lengthTolerance)}`,A(b+'correct',1)):[],
+      setVec(`t.cu${i}_`,axes.map(a=>`t.cu${i}_${a}/t.cl`))
+    ]));
+  const maxMove=num(movableLength*.625);
+  lengths.push(If('t.clengthChanged',[
+    edges.slice(0,-1).map(i=>A(`t.ccoupling${i}`,`t.cactive${i}&&t.cactive${i+1}?-(${dotExpr(`t.cu${i}_`,`t.cu${i+1}_`)}):0`)),
+    edges.map(i=>[
+      A('t.cdiag',`(t.cactive${i}?${movable(i)+movable(i+1)}+${safety?'0.000001':'0.0054'}:1)${i>1?`-t.ccoupling${i-1}*t.cg${i-1}`:''}`),
+      i<N-2?A(`t.cg${i}`,`t.ccoupling${i}/t.cdiag`):[],
+      A(`t.crhs${i}`,`(t.crhs${i}${i>1?`-t.ccoupling${i-1}*t.crhs${i-1}`:''})/t.cdiag`)
+    ]),
+    edges.slice(0,-1).reverse().map(i=>A(`t.crhs${i}`,`t.crhs${i}-t.cg${i}*t.crhs${i+1}`)),
+    A('t.cmaxMove',0),
+    free.map(i=>[setVec(`t.cm${i}_`,axes.map(a=>`t.cu${i}_${a}*t.crhs${i}-t.cu${i-1}_${a}*t.crhs${i-1}`)),
+      A('t.cmaxMove',`math.max(t.cmaxMove,${dotExpr(`t.cm${i}_`,`t.cm${i}_`)})`)]),
+    A('t.crelax',`t.cmaxMove>${maxMove}*${maxMove}?${maxMove}/math.sqrt(t.cmaxMove):1`),
+    safety?[]:edges.map(i=>A(b+'multiplier'+i,`${b}multiplier${i}+t.crhs${i}*t.crelax`)),
+    free.map(i=>setVec(point(i),axes.map(a=>`${point(i)}${a}+t.cm${i}_${a}*t.crelax`)))
+  ]));
+  return lengths;
+  };
   const bends:any[]=[];
-  const cosine=num(Math.cos(c.maxBendAngle*Math.PI/180));
+  const bendLimit=c.maxBendAngle-Math.min(.25,c.maxBendAngle*.01);
+  const cosine=num(Math.cos(bendLimit*Math.PI/180));
+  const bendTolerance=num(Math.min(.0001,(Number(cosine)-Math.cos(c.maxBendAngle*Math.PI/180))*.1));
   for(let i=1;i<N;i++){
     const ids=[i-1,i,i+1],w=ids.map(movable);
     bends.push(diff('t.cu',point(i),point(i-1)),diff('t.cv',point(i+1),point(i)),
+      // The original hose skips normalization for an obtuse limit when the
+      // raw dot product is nonnegative. Acute limits still take the full test.
+      If(bendLimit>=90?`${dotExpr('t.cu','t.cv')}<0`:'1',[
       A('t.cul',`math.max(${norm('t.cu')},0.000000001)`),A('t.cvl',`math.max(${norm('t.cv')},0.000000001)`),
       setVec('t.cu',axes.map(a=>`t.cu${a}/t.cul`)),setVec('t.cv',axes.map(a=>`t.cv${a}/t.cvl`)),
       A('t.cos',`math.clamp(${dotExpr('t.cu','t.cv')},-1,1)`),
       If(`t.cos<${cosine}`,[
+        If(`t.cos<${cosine}-${bendTolerance}`,A(b+'correct',1)),
         setVec('t.ga',axes.map(a=>`-(t.cv${a}-t.cu${a}*t.cos)/t.cul`)),
         setVec('t.gc',axes.map(a=>`(t.cu${a}-t.cv${a}*t.cos)/t.cvl`)),
         setVec('t.gb',axes.map(a=>`-t.ga${a}-t.gc${a}`)),
         A('t.den',`${w[0]}*(${dotExpr('t.ga','t.ga')})+${w[1]}*(${dotExpr('t.gb','t.gb')})+${w[2]}*(${dotExpr('t.gc','t.gc')})`),
         If('t.den>0.000000000001',[
-          A('t.lambda',`math.min((${cosine}-t.cos)/t.den,math.min(t.cul,t.cvl)*math.min(t.cul,t.cvl)*0.25)`),
+          A('t.lambda',`math.min((${cosine}-t.cos)/t.den,${num(movableLength*.25)}/math.sqrt(t.den))`),
           ids.map((id,k)=>w[k]?setVec(point(id),axes.map(a=>`${point(id)}${a}+t.g${['a','b','c'][k]}${a}*t.lambda`)):[])
         ],[A(b+'flip',1),w[1]?A(point(i)+'x',`${point(i)}x+0.000001`):[]])
-      ]));
+      ])]));
   }
-  const iterations={low:24,medium:64,high:128}[c.quality];
-  solve.push(Loop(iterations,[lengths,bends]));
+  const iterations={low:24,medium:64,high:160}[c.quality];
+  // Same convergence gate as tie-pilot-hose-runtime.solveShape. A complete
+  // pass without corrections proves all constraints were checked together.
+  solve.push(free.map(i=>copyVec(`${b}preferred${i}_`,point(i))),edges.map(i=>A(b+'multiplier'+i,0)),
+    A(b+'correct',1),A(b+'iterations',0),
+    Loop(Math.ceil(iterations/8),[If(`${b}iterations<4||${b}correct`,Loop(8,[If(`${b}iterations<4||${b}correct`,[
+      A(b+'correct',0),
+      If(`${b}iterations<4`,[shapeProximal(chain,b,free),fitLengths(false)]),
+      fitLengths(true),bends,A(b+'iterations',b+'iterations+1')
+    ])]))]));
   // Residuals refer to the actual final output, without excluding fixed edges.
   solve.push(A(b+'lengthResidual',0),A(b+'bendResidual',0));
   for(let i=0;i<N;i++){
     solve.push(diff(`${b}t${i}_`,point(i+1),point(i)),A(b+'actual'+i,norm(`${b}t${i}_`)),
       A(b+'lengthResidual',`math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`),
-      unitExpr(`${b}t${i}_`));
-    if(i)solve.push(A('t.cangle',`math.acos(math.clamp(${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)},-1,1))`),
+      A('t.ccnorm',`math.max(${b}actual${i},0.000000000001)`),
+      setVec(`${b}t${i}_`,axes.map(a=>`${b}t${i}_${a}/t.ccnorm`)));
+    if(i)solve.push(If(`${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)}<${num(Math.cos(c.maxBendAngle*Math.PI/180))}`,[
+      A('t.cangle',`math.acos(math.clamp(${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)},-1,1))`),
       A(b+'bendResidual',`math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
-      If('t.cangle>179.9',A(b+'flip',1)));
+      If('t.cangle>179.9',A(b+'flip',1))]));
   }
   solve.push(diff('t.cspan',point(N-1),point(1)),
     A(b+'unreachable',[
@@ -359,24 +492,26 @@ function chainKernel(chain:CurveChainEntry,index:number) {
       ...[0,N-1].flatMap(i=>[`${b}actual${i}<${b}len${i}*${num(c.minStretch)}-0.000001`,`${b}actual${i}>${b}len${i}*${num(c.maxStretch)}+0.000001`])
     ].join('||')));
   // Parallel transport in the start frame, with deterministic antiparallel branch.
-  solve.push(setVec('t.cn',[1,0,0]),orthogonalNodes(`${b}n0_`,`${b}t0_`,'t.cn'),A(b+'arc0',0));
+  solve.push(setVec('t.cn',[1,0,0]),orthogonalNodes(`${b}n0_`,`${b}t0_`,'t.cn'));
   for(let i=1;i<N;i++){
     const prev=`${b}t${i-1}_`,t=`${b}t${i}_`,normal=`${b}n${i}_`,old=`${b}n${i-1}_`;
-    solve.push(crossExpr('t.cv',prev,t),A('t.ccos',dotExpr(prev,t)),copyVec(normal,old),
+    solve.push(A('t.ccos',dotExpr(prev,t)),
       If('t.ccos> -0.999999',[
-        crossExpr('t.cvn','t.cv',old),crossExpr('t.cv2','t.cv','t.cvn'),
-        setVec(normal,axes.map(a=>`${old}${a}+t.cvn${a}+t.cv2${a}/(1+t.ccos)`))
-      ],A(b+'flip',1)),orthogonalNodes(normal,t,normal),
-      A(b+'arc'+i,`${b}arc${i-1}+${b}actual${i-1}`));
+        A('t.ctransport',`(${dotExpr(old,t)})/(1+t.ccos)`),
+        setVec(normal,axes.map(a=>`${old}${a}-t.ctransport*(${prev}${a}+${t}${a})`)),unitExpr(normal)
+      ],[A(b+'flip',1),orthogonalNodes(normal,t,old)]));
   }
   solve.push(setVec('t.cend',[3,4,5].map(j=>b+'f'+j)),orthogonalNodes('t.cend',`${b}t${N-1}_`,'t.cend'),
     crossExpr('t.ctwist',`${b}n${N-1}_`,'t.cend'),
-    A(b+'twist',`math.atan2(${dotExpr(`${b}t${N-1}_`,'t.ctwist')},${dotExpr(`${b}n${N-1}_`,'t.cend')})`),
-    If(`math.abs(${b}twist)>179.9`,A(b+'flip',1)));
+    A('t.croll',`math.atan2(${dotExpr(`${b}t${N-1}_`,'t.ctwist')},${dotExpr(`${b}n${N-1}_`,'t.cend')})`),
+    A('t.cpreference',blend(chain.twistPreferences[0],chain.twistPreferences[1]??chain.twistPreferences[0])),
+    A(b+'twist','t.croll-360*math.floor((t.croll-t.cpreference+180)/360)'),
+    If(`math.abs(${b}twist-t.cpreference)>179.9`,A(b+'flip',1)));
+  const rollWeights=twistWeights(chain.bindLengths);
   for(let i=0;i<N;i++){
     const t=`${b}t${i}_`,n=`${b}n${i}_`;
-    solve.push(A('t.cangle',`${b}twist*${b}arc${i}/math.max(${b}arc${N-1},0.000000001)`),
-      crossExpr('t.ctn',t,n),setVec(n,axes.map(a=>`${n}${a}*math.cos(t.cangle)+t.ctn${a}*math.sin(t.cangle)`)),
+    solve.push(A('t.cangle',`${b}twist*${num(rollWeights[i])}`),A('t.ccos','math.cos(t.cangle)'),A('t.csin','math.sin(t.cangle)'),
+      crossExpr('t.ctn',t,n),setVec(n,axes.map(a=>`${n}${a}*t.ccos+t.ctn${a}*t.csin`)),
       crossExpr(`${b}z${i}_`,n,t));
   }
   solve.push(A(b+'endpointResidual',0));
@@ -394,7 +529,7 @@ export function compileCurveChainScene(scene:CurveChainScene,id:string,reservedN
   const nodes:any[]=[],channels:Record<string,any>={},bones=new Map(scene.geometry.bones.map(b=>[b.name,b]));
   const queryNames=[...new Set(scene.chains.flatMap(c=>[c.startParent,c.endParent,...c.parents.filter((p):p is string=>!!p&&!c.bones.includes(p))]))];
   const query=new Map(queryNames.map((n,i)=>[n,`v.ccquery${i}_`]));
-  queryNames.forEach(name=>nodes.push(frameNodes(name,query.get(name)!)));
+  const capture=[A('v.ccinputChanged',0),queryNames.map(name=>frameNodes(name,query.get(name)!))];
   scene.chains.forEach((chain,i)=>{
     const b=`v.cc${i}_`,c=chain.config;
     nodes.push(endpointNodes(c.startEndpoint,query.get(chain.startParent)!,b+'start'),
@@ -440,14 +575,21 @@ export function compileCurveChainScene(scene:CurveChainScene,id:string,reservedN
       const scales=axes.map((_,j)=>chain.config.mode==='segments'&&longAxis===j
         ?`${b}actual${i}/${num(chain.bindLengths[i])}`:1);
       channels[bone.name]={position:axes.map(a=>out+'p'+a),rotation:axes.map(a=>out+'r'+a),scale:scales};
+      for(const mesh of chain.meshBones[i])channels[mesh]={position:[0,0,0],rotation:[0,0,0],scale:axes.map((_,j)=>
+        longAxis===j?`${b}actual${i}/${num(chain.bindLengths[i])}`:1)};
     }
   });
-  const flat=flatten(nodes),written=new Set<string>();
+  // Cache the complete material/bone output, not just the centerline. Compare
+  // every sampled TRS component exactly; even tiny edits invalidate the gate.
+  const flat=specializeNodes(flatten([capture,If('v.ccinputChanged',[
+    nodes,A('v.ccframeReady',1)
+  ],scene.chains.map((_,i)=>A(`v.cc${i}_hit`,1)))])),written=new Set<string>();
   const visit=(ns:any[])=>ns.forEach(n=>{if(n.kind==='set'&&n.name.startsWith('v.'))written.add(n.name);
     else if(n.kind==='if'){visit(n.yes);visit(n.no);}else if(n.kind==='loop')visit(n.body);});
   visit(flat);
   const namespace=minifier({frequencyText:emit(flat),reservedNames,externalNames:[],variablePrefix});
-  const source=(ns:any[],target='molang')=>target==='molang'?namespace(emit(ns)):emit(ns,target);
+  const compact=expressionCompactor();
+  const source=(ns:any[],target='molang')=>target==='molang'?namespace(emit(ns,'molang',{expression:compact})):emit(ns,target);
   const chunks=splitStatements(flat,source,{limit:63000,target:60000,prefix:'curve'});
   chunks.forEach(visit);
   const initial=[...written].map(name=>A(name,0));
@@ -502,8 +644,12 @@ export function simulateCurveChainScene(scene:CurveChainScene,poses:Record<strin
     points:(index=0):Vec3[]=>Array.from({length:scene.chains[index].bones.length+1},(_,i)=>axes.map(a=>scope.v[`cc${index}_p${i}_${a}`]) as Vec3),
     transforms:()=>channels.map(({bone,channels})=>({bone,...Object.fromEntries(Object.entries(channels).map(([key,runs])=>[key,
       (runs as any[]).map(run=>{compile.resetTemps(scope);run(scope);return scope.v.ccread;})]))})) as Array<{bone:string;position:number[];rotation:number[];scale:number[]}>,
-    snapshot:():SimulationSnapshot=>({variables:structuredClone({...scope.v}),time:scope.q.life_time}),
-    restore:(saved:SimulationSnapshot)=>{for(const key of Object.keys(scope.v))scope.v[key]=saved.variables[key]??0;
+    snapshot:(compact=false):SimulationSnapshot=>compact
+      ?{variables:{},slots:compile.checkpoint(scope),time:scope.q.life_time}
+      :{variables:structuredClone({...scope.v}),time:scope.q.life_time},
+    restore:(saved:SimulationSnapshot)=>{
+      if(saved.slots)compile.restoreCheckpoint(scope,saved.slots);
+      else for(const key of Object.keys(scope.v))scope.v[key]=saved.variables[key]??0;
       scope.q.life_time=saved.time;scope.q.delta_time=0;compile.resetTemps(scope);}
   };
 }
@@ -517,5 +663,5 @@ export function bakeCurveChain(scene:CurveChainScene,poseAt:(time:number)=>Recor
     simulation.setPoses(poseAt(time));simulation.step(0);
     samples.push({time,bones:simulation.transforms()});diagnostics.push(...simulation.diagnostics());
   }
-  return {...bakeSamples(scene.geometry,samples,options),physicsBones:scene.chains.flatMap(c=>c.bones),diagnostics};
+  return {...bakeSamples(scene.geometry,samples,options),sourceGeometry:scene.sourceGeometry,diagnostics};
 }

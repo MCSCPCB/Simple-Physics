@@ -9,7 +9,8 @@ import { validateColliderBudget } from './surface-collision';
 import type { Vec3 } from '../types/physics';
 import { createCurveChainScene, compileCurveChainScene, simulateCurveChainScene } from './curve-chain';
 import { A, emit } from './ragdoll/core/expression.mjs';
-import { minifier } from './ragdoll/core/minify.mjs';
+import { minifier, weightedBlocks } from './ragdoll/core/minify.mjs';
+import { expressionCompactor } from './expression-compact';
 import { splitStatements } from './ragdoll/core/chunks.mjs';
 import type { SimulationSnapshot } from './history';
 
@@ -21,10 +22,16 @@ export function createPhysicsScene(input:PhysicsProjectDocument,geometry:Geometr
   if(!Object.values(document.groups).some(g=>g.curveChain.enabled))return createDynamicScene(document,geometry,bindings,client);
   const curveChains=createCurveChainScene(document,geometry,bindings);
   const dynamic=Object.values(document.groups).some(g=>g.rigidBody.enabled||g.cloth.enabled||g.softBody.enabled);
-  if(!dynamic)return {document,geometry,client,config:{},rig:{bodies:[],joints:[],shapePairs:[]},raw:null,curveOnly:true,curveChains};
+  if(!dynamic)return {document,geometry:curveChains.geometry,client,config:{},rig:{bodies:[],joints:[],shapePairs:[]},raw:null,curveOnly:true,curveChains};
   const baseDocument=normalizeDocument(document);
   Object.values(baseDocument.groups).forEach(g=>g.curveChain.enabled=false);
   const scene=createDynamicScene(baseDocument,geometry,bindings,client);
+  if(curveChains.meshHelpers.length)scene.geometry=structuredClone(scene.geometry);
+  for(const helper of curveChains.meshHelpers){
+    const source=scene.geometry.bones.find(b=>b.name===helper.source)!;
+    source.cubes=[];
+    scene.geometry.bones.push(curveChains.geometry.bones.find(b=>b.name===helper.name)!);
+  }
   scene.document=document;scene.curveChains=curveChains;
   return scene;
 }
@@ -76,9 +83,10 @@ export function compilePhysicsScene(scene:PhysicsScene,id:string,reserved:string
   // Re-namespace the combined AST, not already minified source strings. This
   // prevents variable collisions and retains the existing dynamic carrier order.
   const initial=[...base.initialize,...curve.initialize],all=[...base.frameChunks,...curve.frameChunks];
-  const namespace=minifier({frequencyText:emit([initial,all]),reservedNames:reserved,
+  const namespace=minifier({frequencyBlocks:weightedBlocks([initial,...all],emit),reservedNames:reserved,
     externalNames:[],variablePrefix});
-  const source=(nodes:any[],target='molang')=>target==='molang'?namespace(emit(nodes)):emit(nodes,target);
+  const compact=expressionCompactor();
+  const source=(nodes:any[],target='molang')=>target==='molang'?namespace(emit(nodes,target,{expression:compact})):emit(nodes,target);
   const splitCache=new Map<any,any[]>();
   const chunks=all.flatMap((nodes,i)=>{
     if(!splitCache.has(nodes))splitCache.set(nodes,splitStatements(nodes,source,{limit:63000,target:60000,prefix:'combined'+i}));
@@ -121,7 +129,8 @@ export function simulatePhysicsScene(scene:PhysicsScene,poses:Record<string,any>
     setPoses:(next:Record<string,any>)=>{base.setPoses(next);curve?.setPoses(next);},
     transforms:()=>[...base.transforms(),...(curve?.transforms()??[])],
     diagnostics:()=>curve?.diagnostics()??[],
-    snapshot:():SimulationSnapshot=>({...base.snapshot(),curve:curve?.snapshot()} as SimulationSnapshot),
-    restore:(saved:SimulationSnapshot)=>{base.restore(saved);if(curve&&(saved as any).curve)curve.restore((saved as any).curve);}
+    points:curve?.points,
+    snapshot:(compact=false):SimulationSnapshot=>({...base.snapshot(compact),curve:curve?.snapshot(compact)}),
+    restore:(saved:SimulationSnapshot)=>{base.restore(saved);if(curve&&saved.curve)curve.restore(saved.curve);}
   };
 }

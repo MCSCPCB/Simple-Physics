@@ -4,11 +4,13 @@ import './deformable-attachments.test';
 import './surface-collision.test';
 import './collision-inheritance.test';
 import './preview-ui.test';
+import './terrain-preview.test';
 import './interactions.test';
 import './authoring.test';
 import './export.test';
 import './performance.test';
 import './curve-chain.test';
+import './reference-specialties.test';
 import assert from 'node:assert/strict';
 import { createDefaultProjectDocument, createDefaultGroupPhysics, createConstraintObject } from '../src/presets/physics-presets';
 import { normalizeDocument, remapDocument } from '../src/state/document';
@@ -21,6 +23,14 @@ import { boneFrames, toWorld, quaternionEuler } from '../src/runtime/ragdoll/rig
 import { add, rotate } from '../src/runtime/ragdoll/core/math.mjs';
 import { PhysicsStore } from '../src/state/store';
 import { defaultConfigStorageHook } from '../src/hooks/config-storage';
+import { posesFor, ragdollFixture } from './performance-fixtures';
+
+test('RAF catch-up retains every physics tick but draws only the final pose',()=>{
+  const clock=new SimulationClock(),draw:boolean[]=[];
+  clock.advance(.1,1,(_,__,render)=>draw.push(render));
+  assert.deepEqual(draw,[false,false,false,false,false,true]);
+  assert.equal(clock.frame,6);
+});
 
 function fixture(two = false) {
   const document = createDefaultProjectDocument();
@@ -140,6 +150,95 @@ test('ground contact settles a body; removing the ground wakes it', () => {
   for (let i = 0; i < 120; i++) s.step(1 / 60);
   assert.ok(s.scope.v.b0y < y - 1);
 });
+test('contacting ragdoll bodies naturally sleep in preview and export, then wake when support disappears', () => {
+  const f = ragdollFixture(); f.document.world.useGravity = true;
+  const scene = f.scene(), ticks = scene.rig.simulation.sleep.seconds * scene.rig.simulation.frequency;
+  const sims = [simulateRigidScene(scene, f.poses), simulateRigidScene(scene, f.poses, compileRigidScene(scene, 'sleep'))];
+  for (let frame = 0; frame < 600 && sims.some(s => s.scope.v.sleep < ticks); frame++) {
+    for (const s of sims) s.step(1 / 60);
+  }
+  for (const s of sims) {
+    assert.equal(s.scope.v.sleep, ticks, 'resting contacts must not repeatedly reset the quiet countdown');
+    assert.equal(s.scope.v.recovery_blocked, 0, 'emergency suspension is not natural sleep');
+  }
+  for (let frame = 0; frame < 120; frame++) for (const s of sims) {
+    s.step(1 / 60);
+    assert.equal(s.scope.v.sleep, ticks);
+    assert.equal(s.scope.v.recovery_blocked, 0);
+  }
+  for (let i = 0; i < scene.rig.bodies.length; i++) {
+    for (const key of ['x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']) near(sims[0].scope.v[`b${i}${key}`], sims[1].scope.v[`b${i}${key}`]);
+  }
+  const heights = sims.map(s => s.scope.v.b0y);
+  scene.document.world.virtualGround.enabled = false;
+  for (let frame = 0; frame < 90; frame++) for (const s of sims) s.step(1 / 60);
+  sims.forEach((s, i) => {
+    assert.equal(s.scope.v.sleep, 0);
+    assert.ok(s.scope.v.b0y < heights[i] - 1);
+  });
+});
+test('joints transmit support for sleep without lending it to unrelated falling bodies', () => {
+  for (const passive of [false, true]) {
+    const f = fixture(true); f.document.world.virtualGround.enabled = !passive;
+    f.geometry.bones = [
+      { name: 'body', pivot: [0, 2, 0], cubes: [{ origin: [-4, 0, -4], size: [8, 4, 8], uv: [0, 0] }] },
+      { name: 'arm', parent: 'body', pivot: [0, 9, 0], cubes: [{ origin: [-1, 8, -1], size: [2, 2, 2], uv: [0, 0] }] },
+      { name: 'free', pivot: [64, 1600, 0], cubes: [{ origin: [63, 1599, -1], size: [2, 2, 2], uv: [0, 0] }] }
+    ];
+    f.document.groups.c = createDefaultGroupPhysics('c'); f.document.groups.c.rigidBody.enabled = true;
+    f.bindings.push({ uuid: 'c', name: 'free', path: '["free"]' });
+    for (const group of Object.values(f.document.groups)) group.rigidBody.useDeactivation = true;
+    // Even a very generous speed threshold cannot make an unsupported body sleep.
+    f.document.groups.c.rigidBody.deactivateLinearVelocity = 100;
+    if (passive) {
+      f.document.groups.a.rigidBody.type = 'passive';
+      f.document.groups.a.rigidBody.animated = true;
+    }
+    const joint = createConstraintObject('support', 'support', 'fixed', 'a', 'b');
+    joint.position = [0, 4, 0]; f.document.virtualObjects.push(joint);
+    const poses = posesFor(f.geometry), scene = createRigidScene(f.document, f.geometry, f.bindings);
+    const s = simulateRigidScene(scene, poses, compileRigidScene(scene, 'joint_support'));
+    for (let frame = 0; frame < 120; frame++) s.step(1 / 60);
+    assert.equal(s.scope.v.body_support1, 0, 'the raised body has no direct contact');
+    assert.equal(s.scope.v.body_sleep1, 20, 'its joint carries support from the base');
+    assert.equal(s.scope.v.body_sleep2, 0, 'the unrelated free body must keep falling');
+    assert.equal(s.scope.v.recovery_blocked, 0);
+    if (passive) {
+      for (let frame = 1; frame <= 20; frame++) { poses.body.t.x = frame * .2; s.step(1 / 60); }
+      assert.equal(s.scope.v.body_sleep1, 0);
+      assert.ok(s.scope.v.b1x > .02, 'moving the anchor wakes and moves the raised body');
+    } else {
+      const height = s.scope.v.b1y;
+      scene.document.world.virtualGround.enabled = false;
+      for (let frame = 0; frame < 90; frame++) s.step(1 / 60);
+      assert.equal(s.scope.v.body_sleep1, 0);
+      assert.ok(s.scope.v.b1y < height - 1);
+    }
+  }
+});
+test('a moving body still wakes a sleeping body on contact', () => {
+  const f = fixture(true); f.document.world.virtualGround.enabled = true;
+  f.geometry.bones = [
+    { name: 'body', pivot: [0, 2, 0], cubes: [{ origin: [-2, 0, -2], size: [4, 4, 4], uv: [0, 0] }] },
+    { name: 'arm', pivot: [16, 2, 0], cubes: [{ origin: [14, 0, -2], size: [4, 4, 4], uv: [0, 0] }] }
+  ];
+  for (const group of Object.values(f.document.groups)) {
+    group.rigidBody.useDeactivation = true; group.rigidBody.friction = 0;
+  }
+  const scene = createRigidScene(f.document, f.geometry, f.bindings);
+  const s = simulateRigidScene(scene, posesFor(f.geometry), compileRigidScene(scene, 'collision_wake'));
+  for (let frame = 0; frame < 120; frame++) s.step(1 / 60);
+  assert.equal(s.scope.v.body_sleep0, 20); assert.equal(s.scope.v.body_sleep1, 20);
+  const x = s.scope.v.b0x; s.scope.v.b1vx = -2;
+  let woke = false;
+  for (let frame = 0; frame < 60; frame++) {
+    s.step(1 / 60);
+    for (const transform of s.transforms()) for (const value of [...transform.position, ...transform.rotation]) assert.ok(Number.isFinite(value));
+    woke ||= s.scope.v.body_sleep0 < 20;
+  }
+  assert.ok(woke, 'contact must still wake a fully sleeping body');
+  assert.ok(s.scope.v.b0x < x - .1, 'the impact must transmit motion');
+});
 test('unsupported components and conflicting ownership fail explicitly', () => {
   const f = fixture();
   f.document.groups.a.cloth.enabled = true;
@@ -165,8 +264,24 @@ test('seeded terrain uses deterministic, whole-block heights shared by preview a
   assert.ok(first.every(Number.isInteger));
   const x = -2, z = 4, surface = terrainSurfaceBlock(ground, x, z), offset = -ground.heightY / 16;
   const relativeQueryY = (block: number) => block + .5 - offset;
-  assert.equal(isTerrainBlockSolid(ground, x + .5, relativeQueryY(surface - 1), z + .5, offset), true);
-  assert.equal(isTerrainBlockSolid(ground, x + .5, relativeQueryY(surface), z + .5, offset), false);
+  assert.equal(isTerrainBlockSolid(ground, x, relativeQueryY(surface - 1), -z, offset), true);
+  assert.equal(isTerrainBlockSolid(ground, x, relativeQueryY(surface), -z, offset), false);
+});
+test('rigid contacts land on the model-side block at the centered grid coordinates', () => {
+  const f = fixture(), g = f.document.world.virtualGround;
+  Object.assign(g, { enabled: true, mode: 'terrain', heightY: -96, bounciness: 0 });
+  Object.assign(g.terrain, { seed: 732, amplitude: 12, scale: 5, roughness: .45 });
+  // Model Z=+32 has a roof at Y=0, while Z=-32 is two blocks lower.
+  assert.equal(terrainSurfaceBlock(g, 0, 2), 6);
+  assert.equal(terrainSurfaceBlock(g, 0, -2), 4);
+  f.poses.body.t.z = 32;
+  const sim = simulateRigidScene(createRigidScene(f.document, f.geometry, f.bindings), f.poses);
+  near(sim.scope.v.b0z * 16, -32);
+  for (let i = 0; i < 240; i++) sim.step(1 / 60);
+  near(sim.scope.v.b0y * 16, 2, .15);
+  assert.equal(Math.floor(sim.scope.v.b0z + sim.scope.v.oz), -2);
+  near(sim.scope.v.ox, .5);
+  near(sim.scope.v.oz, .5);
 });
 test('viewport Euler conversion is inverse to the physics object rotation convention', () => {
   class Quaternion { constructor(public x: number, public y: number, public z: number, public w: number) {} }

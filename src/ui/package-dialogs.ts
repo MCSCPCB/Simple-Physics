@@ -1,6 +1,6 @@
 import { getPackageIOHook } from '../hooks/package-io';
 import { physicsStore } from '../state/store';
-import { validateExportOptions } from '../io/archive';
+import { validateExportOptions, type FragmentStats } from '../io/archive';
 import type { ExportPhysicsOptions } from '../types/physics';
 
 /** The same action used by File > Open Model and Ctrl+O, including codec choice. */
@@ -14,7 +14,7 @@ export function defaultPhysicsFileName(): string {
   return `${base.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')}_physics`;
 }
 
-export function exportTargetFields(deformable: boolean): Record<string, any> {
+export function exportTargetFields(showRenderer: boolean): Record<string, any> {
   return {
     target_kind: {
       type: 'select', label: '目标类型', value: 'entity',
@@ -28,7 +28,7 @@ export function exportTargetFields(deformable: boolean): Record<string, any> {
       type: 'text', label: '模型别名', value: 'default'
     },
     render_controller: {
-      type: 'text', label: '渲染控制器', value: 'controller.render.default', condition: deformable,
+      type: 'text', label: '渲染控制器', value: 'controller.render.default', condition: showRenderer,
       placeholder: 'controller.render.default'
     }
   };
@@ -44,6 +44,30 @@ export function exportOptions(result: Record<string, any>, fileName?: string): E
   };
 }
 
+function confirmFragments(stats:FragmentStats):Promise<boolean>{
+  const s=stats;
+  const lines=[
+    `计算动画 ${s.definitions} 个 · 每次更新按序调用 ${s.calls} 次`,
+    `最长计算或初始化表达式 ${s.maxExpression} 字符 · JSON ${(s.jsonBytes/1024).toFixed(1)} KiB（压缩前）`,
+    `辅助骨骼 ${s.helpers} 根`,
+    ...(s.particles?[`柔体：${s.particles} 粒子 · ${s.tiles} 面片 · 最多 ${s.flexibleIterations} 轮/子步`,
+      `柔体与碰撞体候选 ${s.flexiblePairs} 对/轮`]:[]),
+    ...(s.rigidIterations?[`刚体：${s.rigidPairs} 对形状候选 · ${s.rigidIterations} 轮/子步`]:[]),
+    'ZIP 仅含合并用片段。触发条件由资源包自行设置。'
+  ];
+  return new Promise(resolve=>Blockbench.showMessageBox({
+    title:'导出预检 · 资源包片段',icon:'analytics',message:lines.join('\n\n'),
+    buttons:['保存 ZIP','取消'],confirm:0,cancel:1
+  },button=>resolve(button===0)));
+}
+
+function showWarnings(items:string[]){
+  const warnings=[...new Set(items)];
+  if(!warnings.length)return;
+  Blockbench.showMessageBox({ title: '物理资源包已导出', icon: 'warning',
+    message: `导出成功，存在 ${warnings.length} 项警告：\n\n${warnings.slice(0, 8).join('\n')}${warnings.length > 8 ? '\n…其余警告见资源包诊断文件。' : ''}` });
+}
+
 export function openPhysicsExportDialog(): void {
   const project = physicsStore.getCurrentProjectKey(), stats = physicsStore.getStats();
   const deformable = stats.cloths > 0 || stats.softBodies > 0;
@@ -52,9 +76,9 @@ export function openPhysicsExportDialog(): void {
   });
   new Dialog({
     id: 'simple_physics_export_dialog', title: '导出物理资源包', icon: 'archive', width: 560,
-    buttons: ['导出 ZIP', '取消'], confirmIndex: 0, cancelIndex: 1,
+    buttons: ['预检片段', '取消'], confirmIndex: 0, cancelIndex: 1,
     form: {
-      ...exportTargetFields(deformable),
+      ...exportTargetFields(deformable||stats.curveChains>0),
       file_name: { label: 'ZIP 文件名', type: 'text', value: defaultPhysicsFileName() }
     },
     onConfirm(result: Record<string, any>) {
@@ -62,15 +86,14 @@ export function openPhysicsExportDialog(): void {
         if (physicsStore.getCurrentProjectKey() !== project) throw new Error('项目已切换，请重新打开导出窗口。');
         const options = exportOptions(result, String(result.file_name ?? ''));
         validateExportOptions(options, deformable);
+        const document=physicsStore.getDocumentSnapshot();
+        // Let the form close before presenting a native confirmation dialog.
         void getPackageIOHook().exportPhysicsArchive({
-          options, document: physicsStore.getDocumentSnapshot()
+          options, document, confirm:async stats=>{await Promise.resolve();return confirmFragments(stats);},onSaved:showWarnings
         }).then(res => {
+          if(res.cancelled||res.awaitingSave)return;
           if (!res.success) error(res.message || '导出失败。');
-          else if (res.warnings?.length) {
-            const warnings = [...new Set(res.warnings)];
-            Blockbench.showMessageBox({ title: '物理资源包已导出', icon: 'warning',
-              message: `导出成功，存在 ${warnings.length} 项警告：\n\n${warnings.slice(0, 8).join('\n')}${warnings.length > 8 ? '\n…其余警告见资源包诊断文件。' : ''}` });
-          }
+          else if(res.warnings)showWarnings(res.warnings);
         }).catch(error);
       } catch (e) {
         error(e);

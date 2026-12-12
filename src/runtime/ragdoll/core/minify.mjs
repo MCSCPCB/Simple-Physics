@@ -8,13 +8,25 @@ const short=index=>{
   return name;
 };
 const ranked=counts=>[...counts].sort((a,b)=>b[1]-a[1]).map(([name])=>name);
-const occurrences=(text,scope)=>{
+const occurrences=(text,scope,blocks=[])=>{
   const counts=new Map(),pattern=new RegExp("'[^']*'|(?<![\\w.])"+scope+'\\.\\w+','g');
-  for(const [name] of text.matchAll(pattern))if(!name.startsWith("'"))counts.set(name,(counts.get(name)??0)+1);
+  const add=(source,weight)=>{
+    for(const [name] of source.matchAll(pattern))if(!name.startsWith("'"))counts.set(name,(counts.get(name)??0)+weight);
+  };
+  add(text,1);
+  for(const [source,weight] of blocks)add(source,weight);
   return ranked(counts);
 };
 
-export function minifier({frequencyText='',reservedNames=[],externalNames=[],variablePrefix=''}={}){
+// Count repeated carriers without materializing the expanded frame as a string.
+// Map insertion order preserves first-use order when names tie in frequency.
+export function* weightedBlocks(chunks,emit){
+  const weights=new Map();
+  for(const chunk of chunks)weights.set(chunk,(weights.get(chunk)??0)+1);
+  for(const [chunk,weight] of weights)yield [emit(chunk),weight];
+}
+
+export function minifier({frequencyText='',frequencyBlocks,reservedNames=[],externalNames=[],variablePrefix=''}={}){
   const roots=new Map(),reserved=new Set([...reservedNames,...externalNames]),external=new Set(externalNames);
   let count=0;
   const variable=name=>{
@@ -23,7 +35,7 @@ export function minifier({frequencyText='',reservedNames=[],externalNames=[],var
     if(!output)do{output='v.'+variablePrefix+short(count++);}while(reserved.has(output));
     roots.set(name,output);return output;
   };
-  for(const name of occurrences(frequencyText,'v'))variable(name);
+  for(const name of occurrences(frequencyText,'v',frequencyBlocks))variable(name);
   const run=text=>{
     const temps=new Map(occurrences(text,'t').map((name,i)=>[name,'t.'+short(i)]));
     let result=text.replace(/'[^']*'|(?<![\w.])[vt]\.\w+/g,name=>name.startsWith("'")?name:name.startsWith('v.')?variable(name):temps.get(name));

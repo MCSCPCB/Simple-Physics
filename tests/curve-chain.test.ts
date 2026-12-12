@@ -72,7 +72,7 @@ function parseMolang(text:string):any[] {
       nodes.push({kind:'if',test:condition,yes,no});
     }else{
       const end=text.indexOf(';',p),statement=text.slice(p,end),split=statement.indexOf('=');
-      assert.ok(split>0,statement);nodes.push({kind:'set',name:statement.slice(0,split),value:statement.slice(split+1)});p=end+1;
+      assert.ok(split>0,text.slice(Math.max(0,p-100),p+160));nodes.push({kind:'set',name:statement.slice(0,split),value:statement.slice(split+1)});p=end+1;
     }
   }
   return nodes;
@@ -214,7 +214,7 @@ test('curve: both existing hierarchies use local transforms, serial chains never
     const f=fixture(mode),scene=createPhysicsScene(f.document,f.geometry,f.bindings);
     assert.equal(isQuasiStaticOnly(scene),true);
     const poses=structuredClone(f.poses);poses.end.t.x=.5;
-    const sim=simulatePhysicsScene(scene,poses),transforms=sim.transforms();
+    const sim=simulatePhysicsScene(scene,poses),transforms=sim.transforms().filter(t=>t.bone.startsWith('seg')&&!t.bone.includes('_physics_mesh'));
     assert.equal(transforms.length,6);
     if(mode==='chain')transforms.forEach(t=>assert.deepEqual(t.scale,[1,1,1]));
     const world=new Map<string,any>();
@@ -226,6 +226,43 @@ test('curve: both existing hierarchies use local transforms, serial chains never
       world.set(t.bone,{position,q:parent?multiply(parent.q,q):q});
     }
     near(world.get('seg0').position[1],0);near(world.get('seg5').position[0],.5);near(world.get('seg5').position[1],5);
+  }
+});
+
+test('curve: serial meshes stretch on isolated children, preserve source geometry, and export only necessary geometry changes',()=>{
+  const f=fixture('chain');
+  for(const bone of f.geometry.bones)if(bone.name.startsWith('seg')){bone.pivot[0]=0;bone.cubes[0].origin[0]=-.1;}
+  f.g.curveChain.references.forEach(r=>r.points.forEach(p=>p[0]=0));
+  const before=structuredClone(f.geometry),scene=createPhysicsScene(f.document,f.geometry,f.bindings);
+  assert.deepEqual(f.geometry,before);
+  assert.equal(scene.curveChains!.meshHelpers.length,6);
+  const poses=structuredClone(f.poses);poses.end.t.y+=.3;
+  const sim=simulatePhysicsScene(scene,poses),transforms=sim.transforms();
+  const byName=new Map(scene.geometry.bones.map(b=>[b.name,b]));
+  for(let i=0;i<6;i++){
+    const joint=transforms.find(t=>t.bone==='seg'+i)!;
+    const mesh=transforms.find(t=>t.bone===`seg${i}_physics_mesh`)!;
+    assert.deepEqual(joint.scale,[1,1,1]);
+    assert.deepEqual(byName.get('seg'+i)!.cubes,[]);
+    assert.equal(byName.get(mesh.bone)!.parent,joint.bone);
+    assert.deepEqual(byName.get(mesh.bone)!.cubes,before.bones.find((b:any)=>b.name===joint.bone).cubes);
+    const chain=scene.curveChains!.chains[0],v=sim.scope.v;
+    near(mesh.scale[1],v[`cc0_actual${i}`]/chain.bindLengths[i]);
+  }
+  const fragments=buildPhysicsFragments(scene,options);
+  assert.throws(()=>buildPhysicsFragments(scene,{...options,renderController:'invalid'}),/控制器/);
+  assert.equal(fragments.stats.helpers,scene.curveChains!.meshHelpers.length);
+  const files=fragments.files??fragments;
+  assert.ok([...files.keys()].some((name:string)=>name.startsWith('models/')));
+  // An imported already-split model reuses its mesh children.
+  const reused=createCurveChainScene(f.document,scene.geometry,f.bindings);
+  assert.equal(reused.meshHelpers.length,0);
+  assert.equal(reused.chains[0].meshBones.flat().length,6);
+  const baked=bakeCurveChain(scene.curveChains!,()=>poses,{duration:.1,fps:20,positionError:0,rotationError:0,scaleError:0,loop:false});
+  assert.equal(baked.sourceGeometry,f.geometry);
+  for(const helper of scene.curveChains!.meshHelpers){
+    assert.ok(baked.physicsBones?.includes(helper.name),'mesh scale must remain part of the baked result');
+    assert.ok(baked.geometry.bones.some(b=>b.name===helper.name));
   }
 });
 
@@ -458,7 +495,12 @@ test('curve: preview publishes solved centerlines for both pure and mixed simula
       const preview:any=new PhysicsPreview();let published:Map<string,Vec3[]>|undefined;
       preview.state={scene,simulation};
       preview.editor={setCurveChainPoints:(points:Map<string,Vec3[]>)=>published=points};
+      const checkpoint=simulation.snapshot(true);
+      simulation.step(1/60);simulation.restore(checkpoint);
+      const takeSnapshot=simulation.snapshot;
+      simulation.snapshot=()=>assert.fail('drawing curves must not copy the dynamic state');
       preview.updateCurveHelpers();
+      simulation.snapshot=takeSnapshot;
       assert.equal(published!.size,1);
       published!.get('curve')!.forEach((point,i)=>vectorNear(point,expected[i]));
       assert.deepEqual(simulation.snapshot(),snapshot);

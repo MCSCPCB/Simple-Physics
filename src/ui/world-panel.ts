@@ -1,4 +1,5 @@
 import { PHYSICS_MODE_ID, PLUGIN_ID, isSupportedProject } from '../constants';
+import { terrainOriginOffset } from '../runtime/terrain';
 import { physicsStore } from '../state/store';
 import { defineVueComponent } from './vue-component';
 
@@ -57,6 +58,9 @@ const WORLD_PANEL_TEMPLATE = /* html */ `
         <label>高度</label>
         <div class="sp_field">
           <input class="dark_bordered" type="number" step="1" v-model.number="ui.document.world.virtualGround.heightY" @change="onParamChange" />
+          <button v-if="ui.document.world.virtualGround.mode === 'terrain'" type="button"
+            title="对齐原点：将中心网格的地表移到 Y=0" @click="alignTerrain"
+            style="flex:none;min-width:0;padding:0 6px;white-space:nowrap">对齐原点</button>
         </div>
       </div>
 
@@ -163,6 +167,11 @@ export function createPhysicsWorldPanel(callbacks: WorldPanelCallbacks): Panel {
       resetWorld() {
         physicsStore.resetWorldDefaults();
         Blockbench.showQuickMessage('已重置物理世界');
+      },
+      alignTerrain() {
+        const ground = this.ui.document.world.virtualGround;
+        ground.heightY = terrainOriginOffset(ground);
+        physicsStore.notifyDocumentChanged();
       },
       onParamChange() {
         physicsStore.notifyDocumentChanged();

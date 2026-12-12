@@ -97,7 +97,7 @@ export class DeformableMesh {
   }
   updateDebug(scene:DeformableScene,v:Record<string,any>){
     this.animatedUVs.forEach(update=>update());
-    this.colliderMeshes.forEach((mesh,i)=>{
+    if(this.colliders.visible)this.colliderMeshes.forEach((mesh,i)=>{
       const cy=v.dcy,sy=v.dsy,position=[v[`dct${i}x`]-v.doriginx,v[`dct${i}y`]-v.doriginy,v[`dct${i}z`]-v.doriginz];
       const center=[-cy*position[0]-sy*position[2],position[1],sy*position[0]-cy*position[2]];
       const columns=[0,1,2].map(j=>{
@@ -108,10 +108,13 @@ export class DeformableMesh {
         columns[0][1],columns[1][1],columns[2][1],center[1],columns[0][2],columns[1][2],columns[2][2],center[2],0,0,0,1);
       mesh.matrixWorldNeedsUpdate=true;
     });
-    const positions=this.pins.geometry.getAttribute('position') as THREE.BufferAttribute;
-    let j=0;
-    scene.points.forEach((p,i)=>{if(p.pin>0)positions.setXYZ(j++,-v[`dr${i}x`],v[`dr${i}y`],v[`dr${i}z`]);});
-    positions.needsUpdate=true;
+    if(this.pins.visible){
+      const positions=this.pins.geometry.getAttribute('position') as THREE.BufferAttribute;
+      let j=0;
+      scene.points.forEach((p,i)=>{if(p.pin>0)positions.setXYZ(j++,-v[`dr${i}x`],v[`dr${i}y`],v[`dr${i}z`]);});
+      positions.needsUpdate=true;
+    }
+    if(!this.subdivisions.visible)return;
     const lines=this.subdivisions.geometry.getAttribute('position') as THREE.BufferAttribute;
     scene.links.forEach((link,i)=>[link.a,link.b].forEach((id,k)=>lines.setXYZ(i*2+k,-v[`dr${id}x`],v[`dr${id}y`],v[`dr${id}z`])));
     lines.needsUpdate=true;

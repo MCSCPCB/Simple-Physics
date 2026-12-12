@@ -3,12 +3,16 @@ import type { ExportPhysicsOptions, PhysicsProjectDocument } from '../types/phys
 export interface PackageExportRequest {
   options: ExportPhysicsOptions;
   document: PhysicsProjectDocument;
+  confirm?: (stats:import('../io/archive').FragmentStats)=>Promise<boolean>;
+  onSaved?: (warnings:string[])=>void;
 }
 
 export interface PackageExportResult {
   warnings?:string[];
   diagnostics?:import('../types/physics').CurveChainDiagnostics[];
   success: boolean;
+  cancelled?: boolean;
+  awaitingSave?: boolean;
   message?: string;
   outputLabel?: string;
 }

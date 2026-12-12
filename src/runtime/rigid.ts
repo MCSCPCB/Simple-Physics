@@ -9,7 +9,7 @@ import { executor } from './ragdoll/preview/evaluator.js';
 import { boneFrames, toWorld, toLocal, defaultShapes, shapePosition, quaternionEuler, displayVector, displayRotation } from './ragdoll/rig.js';
 import { add, sub, rotate, conjugate, multiply, modelRotation } from './ragdoll/core/math.mjs';
 import { rigidCollisionShapes } from './collision-shapes';
-import { isTerrainBlockSolid } from './terrain';
+import { isTerrainBlockSolid, previewGroundPosition } from './terrain';
 import { rigidFieldProgram, validateFields } from './fields';
 import { kinematicProgram } from './kinematic';
 import { parameter, parameterProgram, hasParameter } from './parameters';
@@ -207,10 +207,10 @@ export function simulateRigidScene(scene: RigidScene, poses: Record<string, any>
   const program = compiled ?? scene.raw, compile = executor({ indexed: true });
   const queryPoses = new Map(Object.entries(poses).map(([name, pose]) => [name.toLowerCase(), pose]));
   const ground = scene.document.world.virtualGround;
-  const groundOffset = -ground.heightY / 16;
+  const position = previewGroundPosition(ground), groundOffset = position(1);
   const q = { health: 20, max_health: 20, is_alive: 1, death_ticks: 0, is_baby: 0, body_y_rotation: 0,
     delta_time: 0, life_time: 0, frame_alpha: 1, model_scale: 1 / 16,
-    position: (axis: number) => axis === 1 ? groundOffset : 0,
+    position,
     bone_orientation_trs: (name: string) => queryPoses.get(name.toLowerCase()),
     relative_block_has_any_tag: (x: number, y: number, z: number, ...tags: string[]) =>
       Number((ground.mode === 'terrain'
@@ -229,8 +229,14 @@ export function simulateRigidScene(scene: RigidScene, poses: Record<string, any>
   };
   initialize(scope); step(0); step(0);
   return { scope, step,
-    snapshot:():SimulationSnapshot=>({variables:structuredClone({...scope.v}),time:q.life_time,seed}),
-    restore:(saved:SimulationSnapshot)=>{for(const key of Object.keys(scope.v))scope.v[key]=structuredClone(saved.variables[key]);q.life_time=saved.time;q.delta_time=0;seed=saved.seed??12345;compile.resetTemps(scope);},
+    snapshot:(compact=false):SimulationSnapshot=>compact
+      ?{variables:{},slots:compile.checkpoint(scope),time:q.life_time,seed}
+      :{variables:structuredClone({...scope.v}),time:q.life_time,seed},
+    restore:(saved:SimulationSnapshot)=>{
+      if(saved.slots)compile.restoreCheckpoint(scope,saved.slots);
+      else for(const key of Object.keys(scope.v))scope.v[key]=structuredClone(saved.variables[key]);
+      q.life_time=saved.time;q.delta_time=0;seed=saved.seed??12345;compile.resetTemps(scope);
+    },
     setPoses:(poses:Record<string,any>)=>{queryPoses.clear();for(const[name,pose]of Object.entries(poses))queryPoses.set(name.toLowerCase(),pose);},
     transforms: () => scene.rig.bodies.map((body: any, i: number) => ({
     bone: body.bone, position: ['x', 'y', 'z'].map(k => scope.v[`out${i}p${k}`]),

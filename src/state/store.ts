@@ -1012,7 +1012,7 @@ export class PhysicsStore {
     const frame = (now: number) => {
       if (this.state.preview.playback !== 'playing') return;
       try {
-        this.clock.advance((now - previous) / 1000, this.state.preview.playbackSpeed, dt => this.advancePreview(dt));
+        this.clock.advance((now - previous) / 1000, this.state.preview.playbackSpeed, (dt,_,render) => this.advancePreview(dt,render));
         this.updateClockDisplay();
         previous = now;
         this.previewTimer = requestAnimationFrame(frame);
@@ -1021,8 +1021,8 @@ export class PhysicsStore {
     this.previewTimer = requestAnimationFrame(frame);
   }
 
-  private advancePreview(dt: number): void {
-    getPhysicsPreviewHook().onAdvance(dt);
+  private advancePreview(dt: number,render=true): void {
+    getPhysicsPreviewHook().onAdvance(dt,render);
   }
 
   private updateClockDisplay(): void {

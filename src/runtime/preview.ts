@@ -4,6 +4,7 @@ import { physicsStore } from '../state/store';
 import { currentScene } from './blockbench';
 import { isDeformable, isQuasiStaticOnly, simulatePhysicsScene, type PhysicsScene } from './scene';
 import { DeformableMesh } from './deformable-preview';
+import { CurveChainMesh } from './curve-chain-preview';
 import { capturePose, applyTransforms } from './ragdoll/preview/transforms.js';
 import { PhysicsViewport } from './viewport';
 import { setPreviewTime, pauseNativeTimeline, withNativeTimeline } from '../ui/native-timeline';
@@ -40,6 +41,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     project: ModelProject; groups: Group[]; root: THREE.Object3D; scene: PhysicsScene;
     simulation: ReturnType<typeof simulatePhysicsScene>;
     generated: DeformableMesh | null; animationTime: number; originalTime: number;
+    curveMeshes: CurveChainMesh | null;
     saved: Array<{ mesh: THREE.Object3D; position: THREE.Vector3; quaternion: THREE.Quaternion; scale: THREE.Vector3; visible: boolean }>;
     cubes: Array<{ mesh: THREE.Object3D; visible: boolean }>;
   } | null = null;
@@ -80,7 +82,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     else if (state === 'playing') this.ensureSimulation();
     else if (state === 'paused') this.draw();
   }
-  onAdvance(dt: number): void {
+  onAdvance(dt: number,render=true): void {
     if(this.baking)throw new Error('正在烘焙，请等待完成后单步。');
     this.ensureSimulation();
     if (!this.state) return;
@@ -91,8 +93,8 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.state.simulation.step(dt);
     const frame=Math.round(this.state.animationTime*60);
     this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
-    if(frame%10===0)this.history.put(frame,this.state.simulation.snapshot());
-    this.draw();
+    if(frame%10===0)this.history.put(frame,this.state.simulation.snapshot(true));
+    if(render)this.draw();
   }
   async onSeek(time: number): Promise<void> {
     if(this.baking)throw new Error('正在烘焙，请等待完成。');
@@ -104,14 +106,14 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     const state=this.state,version=++this.seekVersion,target=Math.round(time*60);
     if(state.scene&&isQuasiStaticOnly(state.scene)){
       const visible=[...(state.saved??[]).map(s=>s.mesh),...(state.cubes??[]).map(c=>c.mesh)].map(saveMeshPose);
-      const snapshot=state.simulation.snapshot(),previousTime=state.animationTime;
+      const snapshot=state.simulation.snapshot(true),previousTime=state.animationTime;
       try{
         state.animationTime=time;
         this.sampleAnimation(time);
         state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
         state.simulation.step(0);
         this.draw();
-        this.history.put(target,state.simulation.snapshot());
+        this.history.put(target,state.simulation.snapshot(true));
       }catch(error){
         state.simulation.restore(snapshot);state.animationTime=previousTime;
         restoreMeshPoses(visible);state.root.updateMatrixWorld(true);
@@ -133,8 +135,8 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
         state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
         state.simulation.step(1/60);
         this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
-        if(frame%10===0)this.history.put(frame,state.simulation.snapshot());
-        if(performance.now()-slice>120&&frame<target){
+        if(frame%10===0&&frame<target)this.history.put(frame,state.simulation.snapshot(true));
+        if(performance.now()-slice>12&&frame<target){
           // Animator.preview mutates native meshes even without draw(). Never
           // expose that intermediate animation pose to the render loop.
           restoreVisiblePose();
@@ -144,7 +146,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
         }
       }
       this.sampleAnimation(time);this.draw();
-      this.history.put(target,state.simulation.snapshot());
+      this.history.put(target,state.simulation.snapshot(true));
       completed=true;
     } finally {
       if(this.state===state&&version===this.seekVersion){
@@ -175,19 +177,21 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       root.updateMatrixWorld(true);
       const poses = capturePose(groups, root, THREE);
       const simulation = simulatePhysicsScene(scene,poses);
-      this.state = { project: Project, groups, root, scene, simulation, saved, generated:null,
+      this.state = { project: Project, groups, root, scene, simulation, saved, generated:null,curveMeshes:null,
         animationTime:0,originalTime,
         cubes };
-      this.history.clear();this.history.put(0,simulation.snapshot());
+      this.history.clear();this.history.put(0,simulation.snapshot(true));
       if(isDeformable(scene))this.state.generated=new DeformableMesh(scene,root);
+      if(scene.curveChains)this.state.curveMeshes=new CurveChainMesh(scene.curveChains,groups);
       this.buildOverlay();
       // Newly generated helpers have not received a simulated pose yet.
       if(this.state.generated){
         const generated=this.state.generated;
         for(const node of [generated.container,generated.colliders,generated.pins,generated.subdivisions])node.visible=false;
       }
+      this.state.curveMeshes?.display(false);
     } catch (error) {
-      this.state?.generated?.dispose();this.clearOverlay();
+      this.state?.generated?.dispose();this.state?.curveMeshes?.dispose();this.clearOverlay();
       this.state = null;
       Canvas.updateAll();
       throw error;
@@ -231,12 +235,13 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       this.onReset();
       throw new Error('物理模拟数值溢出，已重置为初始姿态。');
     }
-    applyTransforms([...this.state.groups,...(this.state.generated?.groups??[])], transforms);
+    applyTransforms([...this.state.groups,...(this.state.generated?.groups??[]),...(this.state.curveMeshes?.groups??[])], transforms);
+    this.applyDisplay();
     if(this.state.generated&&isDeformable(this.state.scene))this.state.generated.updateDebug(this.state.scene,this.state.simulation.scope.v);
     this.state.root.updateMatrixWorld(true);
     this.updateCurveHelpers();
     this.editor.updateSpatialRelations();
-    if (this.debug) {
+    if (this.debug?.visible) {
       const positions = this.debug.geometry.getAttribute('position') as THREE.BufferAttribute;
       const v = this.state.simulation.scope.v;
       if(isDeformable(this.state.scene))this.state.scene.points.forEach((point,i)=>{
@@ -252,7 +257,6 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       });
       positions.needsUpdate = true; this.debug.geometry.computeBoundingSphere();
     }
-    this.applyDisplay();
     if (!this.baking) this.modal?.render();
   }
   onReset(): void {
@@ -264,6 +268,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.clearOverlay();
     if (state) {
       state.generated?.dispose();
+      state.curveMeshes?.dispose();
       if(state.project===Project)setPreviewTime(state.originalTime);
       if (state.project === Project) Canvas.updateAll();
       for (const s of state.saved) {
@@ -277,7 +282,9 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.editor.refresh();
   }
   onDisplayOptionsChange(display: PreviewDisplayOptions): void {
-    this.display = display; this.applyDisplay(); this.modal?.render();
+    this.display = display;
+    if(this.state)this.draw();
+    else { this.applyDisplay(); this.modal?.render(); }
   }
   private applyDisplay(): void {
     if (!this.display) return;
@@ -289,7 +296,9 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       const scene=this.state.scene;
       for (const cube of Cube.all) if (cube.mesh) cube.mesh.visible = this.display.showModelMesh && cube.visibility &&
         !(cube.parent instanceof Group&&isBakedGroup(cube.parent)) &&
-        !(isDeformable(scene)&&cube.parent instanceof Group&&scene.hiddenBones.has(cube.parent.name));
+        !(isDeformable(scene)&&cube.parent instanceof Group&&scene.hiddenBones.has(cube.parent.name))&&
+        !(cube.parent instanceof Group&&this.state.curveMeshes?.hiddenBones.has(cube.parent.name));
+      this.state.curveMeshes?.display(this.display.showModelMesh);
       if(this.state.generated){
         this.state.generated.container.visible=this.display.showModelMesh;
         this.state.generated.colliders.visible=this.display.showColliders;
@@ -308,7 +317,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       const frame=Math.round(this.state.animationTime*60);
       this.impulses=this.impulses.filter(e=>e.frame<=frame);
       this.impulses.push({frame,kind});this.applyImpulse(kind);
-      this.history.truncate(frame);this.history.put(frame,this.state.simulation.snapshot());
+      this.history.truncate(frame);this.history.put(frame,this.state.simulation.snapshot(true));
       physicsStore.setPlayback('playing');
     } catch (error) {
       Blockbench.showMessageBox({ title: '物理预览', message: String(error), icon: 'error' });
@@ -341,7 +350,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
         }
       }
   }
-  onDocumentUpdated(): void { this.onReset(); }
+  onDocumentUpdated(): void { if(this.state)this.onReset(); }
   onSelectionChange(): void { this.editor.refresh(); }
   onNativeFrame(): void {
     // Silent solver sampling must not publish intermediate helper positions.
@@ -350,16 +359,11 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   private updateCurveHelpers(): void {
     const state = this.state;
     if (!state?.scene.curveChains) return;
-    const simulation = state.simulation;
-    // Mixed simulation preserves its dynamic scope; its public snapshot carries
-    // the independent curve scope. Never read dynamic variables as curve points.
-    const variables = 'points' in simulation ? undefined :
-      (simulation.snapshot() as import('./history').SimulationSnapshot & {curve?:import('./history').SimulationSnapshot}).curve?.variables;
+    const readPoints = state.simulation.points;
+    if(!readPoints)return;
     const points = new Map<string,Vec3[]>();
     state.scene.curveChains.chains.forEach((chain,index) => {
-      const values = 'points' in simulation ? simulation.points(index) :
-        Array.from({length:chain.bones.length+1},(_,i) =>
-          ['x','y','z'].map(a => variables?.[`cc${index}_p${i}_${a}`] ?? NaN) as Vec3);
+      const values=readPoints(index);
       if (values.every(p => p.every(Number.isFinite))) points.set(chain.groupUuid,values);
     });
     this.editor.setCurveChainPoints(points);
@@ -395,11 +399,11 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     if(this.baking)throw new Error('正在烘焙，请等待完成。');
     this.seekVersion++;physicsStore.cancelPendingSeek(this.state.animationTime);
     physicsStore.setPlayback('paused');this.draw();
-    const bones=this.localPose([...this.state.groups,...(this.state.generated?.groups??[])]);
+    const bones=this.localPose([...this.state.groups,...(this.state.generated?.groups??[]),...(this.state.curveMeshes?.groups??[])]);
     const scene=this.state.scene;
     return {...bakeSamples(scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false}),
       diagnostics:this.state.simulation.diagnostics?.() ?? [],
-      sourceGeometry:isDeformable(scene)?scene.sourceGeometry:scene.geometry,
+      sourceGeometry:isDeformable(scene)?scene.sourceGeometry:scene.curveChains?.sourceGeometry??scene.geometry,
       cubeSources:isDeformable(scene)?Object.fromEntries(scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
       physicsBones:this.state.simulation.transforms().map((b:any)=>b.bone)};
   }
@@ -421,7 +425,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     const previousTime=state.animationTime,project=state.project;
     const frames=Math.round(options.duration*60),stride=60/options.fps,samples:BakeSample[]=[];
     const diagnostics:import('../types/physics').CurveChainDiagnostics[]=[];
-    const boneCount=state.groups.length+(isDeformable(state.scene)?state.scene.tiles.length*3:0);
+    const boneCount=state.groups.length+(isDeformable(state.scene)?state.scene.tiles.length*3:0)+(state.curveMeshes?.groups.length??0);
     try{
       if((Math.ceil(frames/stride)+1)*boneCount*3>200000)throw new Error('烘焙超过 20 万个通道样本，请降低帧率、缩短片段或减少细分。');
       state.animationTime=0;this.sampleAnimation();
@@ -445,7 +449,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
         }
       }
       return {...bakeSamples(state.scene.geometry,samples,options),diagnostics,
-        sourceGeometry:isDeformable(state.scene)?state.scene.sourceGeometry:state.scene.geometry,
+        sourceGeometry:isDeformable(state.scene)?state.scene.sourceGeometry:state.scene.curveChains?.sourceGeometry??state.scene.geometry,
         cubeSources:isDeformable(state.scene)?Object.fromEntries(state.scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
         physicsBones:simulation.transforms().map((b:any)=>b.bone)};
     }finally{
@@ -469,6 +473,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     const generated = this.state?.generated;
     const meshes = [Project.model_3d, ...Group.all.map(g=>g.mesh), ...Cube.all.map(c=>c.mesh),
       ...(generated?.groups.map(g=>g.mesh) ?? []),
+      ...(this.state?.curveMeshes?.groups.map(g=>g.mesh) ?? []),
       ...(generated ? [generated.container, generated.colliders, generated.pins, generated.subdivisions] : []),
       ...(this.debug ? [this.debug] : [])].filter(Boolean).map(saveMeshPose);
     physicsStore.setPlayback('paused');

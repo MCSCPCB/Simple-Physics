@@ -105,6 +105,18 @@ export function executor({indexed=false}={}) {
       data[root]=values;
     }
   };
+  // Editor checkpoints stay within the same compiled simulation. Copy the
+  // indexed slots directly, including independent copies of mutable TRS reads.
+  compile.checkpoint=scope=>{
+    const values=states.get(scope).v.slice();
+    for(let i=0;i<values.length;i++)if(values[i]!==null&&typeof values[i]==='object')values[i]=structuredClone(values[i]);
+    return values;
+  };
+  compile.restoreCheckpoint=(scope,saved)=>{
+    const values=states.get(scope).v;
+    if(values.length!==saved.length)throw new Error('预览检查点与当前模拟不匹配。');
+    for(let i=0;i<values.length;i++)values[i]=typeof saved[i]==='object'?structuredClone(saved[i]):saved[i];
+  };
   compile.resetTemps=scope=>{if(slots)states.get(scope).t.fill(undefined);else scope.t={};};
   return compile;
 }

@@ -1,6 +1,6 @@
 import { physicsStore } from '../state/store';
 import { PHYSICS_MODE_ID } from '../constants';
-import type { PreviewDisplayOptions, VirtualPhysicsObject, Vec3, PinZoneObject, RigidBodyConstraintObject, CurveChainEndpoint } from '../types/physics';
+import type { PhysicsWorldConfig, PreviewDisplayOptions, VirtualPhysicsObject, Vec3, PinZoneObject, RigidBodyConstraintObject, CurveChainEndpoint } from '../types/physics';
 import type { Geometry } from './rigid';
 import { currentGeometry } from './blockbench';
 import { rigidCollisionShapes, animatedCollisionShapes, physicsBoneOwners } from './collision-shapes';
@@ -82,7 +82,8 @@ export class PhysicsViewport {
   private entries: Entry[] = [];
   private handles: Handle[] = [];
   private hoveredHandle: Handle | null = null;
-  private ground: THREE.GridHelper | THREE.InstancedMesh | null = null;
+  private ground: THREE.GridHelper | ReturnType<typeof createTerrainMesh> | null = null;
+  private groundKey = '';
   private gizmo: THREE.Object3D | null = null;
   private display: PreviewDisplayOptions | null = null;
   private finishDrag: ((cancel?: boolean) => void) | null = null;
@@ -143,7 +144,7 @@ export class PhysicsViewport {
       if(typeof document!=='undefined')document.removeEventListener('keydown',onKey,true);
     };
   }
-  private clear(): void {
+  private clear(keepGround = false): void {
     this.clearHover();
     this.clearPointLayer();
     this.coverage=[];this.relations=[];
@@ -154,12 +155,34 @@ export class PhysicsViewport {
     this.entries = []; this.handles = [];
     this.curveLines.forEach(c => disposeHelper(c.node));
     this.curveLines = [];
+    if (!keepGround) this.clearGround();
+  }
+  private clearGround(): void {
     if (this.ground) {
       this.ground.removeFromParent(); this.ground.geometry.dispose();
       const material = this.ground.material;
       (Array.isArray(material) ? material : [material]).forEach(m => m.dispose());
       this.ground = null;
+      this.groundKey = '';
     }
+  }
+  private refreshGround(world: PhysicsWorldConfig['virtualGround'], root: THREE.Object3D): void {
+    if (!world.enabled) return this.clearGround();
+    const { seed, amplitude, scale, roughness } = world.terrain;
+    const key = world.mode === 'terrain' ? `${seed}:${amplitude}:${scale}:${roughness}` : 'plane';
+    if (!this.ground || this.groundKey !== key || this.ground.parent !== root) {
+      this.clearGround();
+      if (world.mode === 'terrain') this.ground = createTerrainMesh(world);
+      else {
+        // Blockbench's GridHelper expects a material instead of Three's center-line color.
+        const material = new THREE.LineBasicMaterial({ color: 0x777777 });
+        this.ground = new THREE.GridHelper(128, 16, material as any);
+      }
+      this.groundKey = key;
+      this.ground.renderOrder = 1;
+      root.add(this.ground);
+    }
+    this.ground.position.y = world.heightY;
   }
   clearCurveHelpers(): void {
     this.finishDrag?.(true);
@@ -180,13 +203,13 @@ export class PhysicsViewport {
         state.selectedVirtualId || !state.document.groups[drag.uuid]?.curveChain.enabled)) this.finishDrag(true);
       return;
     }
-    this.clear();
+    this.clear(true);
     this.geometry=null;
-    if (typeof Project === 'undefined' || !Project?.model_3d || !physicsStore.state.supportedFormat) return;
+    if (typeof Project === 'undefined' || !Project?.model_3d || !physicsStore.state.supportedFormat) return this.clearGround();
     const doc = physicsStore.state.document, groups = new Map(Group.all.map(g => [g.uuid, g]));
     let geometry;
     try { geometry = currentGeometry(); }
-    catch { return; }
+    catch { return this.clearGround(); }
     this.geometry=geometry;
     for(const uuid of this.topologyCache.keys())if(!doc.groups[uuid]||!groups.has(uuid))this.topologyCache.delete(uuid);
     const ownership=physicsBoneOwners(doc,geometry,Group.all.map(g=>({uuid:g.uuid,name:g.name,path:''})));
@@ -194,17 +217,7 @@ export class PhysicsViewport {
       const owner=ownership.get(b.name);
       return owner&&!owner.rigidBody.enabled?{...b,cubes:[]}:b;
     })};
-    const world = doc.world.virtualGround;
-    if (world.enabled) {
-      if (world.mode === 'terrain') this.ground = createTerrainMesh(world);
-      else {
-        const material = new THREE.LineBasicMaterial({ color: 0x777777 });
-        this.ground = new THREE.GridHelper(128, 16, material as any);
-        this.ground.position.y = world.heightY;
-      }
-      Project.model_3d.add(this.ground);
-      this.ground.renderOrder = 1;
-    }
+    this.refreshGround(doc.world.virtualGround, Project.model_3d);
     const rigidOwners = new Set(Object.values(doc.groups).filter(g => g.rigidBody.enabled).map(g => groups.get(g.groupUuid)?.name).filter(Boolean) as string[]);
     const bodies: Record<string, any> = {};
     for (const [uuid, config] of Object.entries(doc.groups)) {

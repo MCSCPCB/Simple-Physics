@@ -21,10 +21,7 @@ function nativeDataPoint(channel:string,values:number[]){
 }
 
 /** Replace only the baked physical channels, never the rest of the animation. */
-export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
-  const animation=Animator.selected;
-  if(!animation)throw new Error('请先选择要写入的动画。');
-  const geometry=prepareBakedGeometry(result),groups=geometry.groups;
+function replacementPlan(result:BakedAnimation,animation:BBAnimation,groups:Map<string,Group>){
   const physical=new Set(result.physicsBones??Object.keys(result.animation.bones));
   const channelsByBone=result.animation.bones as Record<string,Record<string,any>>;
   // Ownership is independent of sparse curves: identity TRS still replaces old motion.
@@ -32,6 +29,14 @@ export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
   const replaced=tracks.flatMap(([name])=>
     (animation.animators[groups.get(name)?.uuid??'']?.keyframes??[]).filter(frame=>
       ['position','rotation','scale'].includes(frame.channel)));
+  return {tracks,replaced};
+}
+
+export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
+  const animation=Animator.selected;
+  if(!animation)throw new Error('请先选择要写入的动画。');
+  const geometry=prepareBakedGeometry(result),groups=geometry.groups;
+  const {tracks,replaced}=replacementPlan(result,animation,groups);
   physicsStore.resetPreview();
   const animations=[...new Set([animation,...geometry.affectedAnimations])];
   Undo.initEdit({animations,keyframes:replaced,...geometry.undoAspects});
@@ -112,10 +117,10 @@ function bakeOptions(v:Record<string,any>):BakeOptions{
 }
 export function openBakeDialog(currentPose=false){
   const project=physicsStore.getCurrentProjectKey(),hook=getPhysicsPreviewHook();
-  const fields=bakeFields(currentPose);
+  const fields=bakeFields(currentPose),animation=Animator.selected;
   formDialog(currentPose?'保存当前姿态':'烘焙为动画',{
-    ...(Animator.selected?{target:{label:'写入目标',type:'select',value:'current',
-      options:{current:'当前动画（覆写物理骨骼）',new:'新建动画'}}}:{}),
+    ...(animation?{target:{label:'写入目标',type:'select',value:'new',
+      options:{new:'新建动画',current:'当前动画（整轨替换物理骨骼）'}}}:{}),
     name:{label:'动画名称',value:currentPose?'physics_pose':'physics_baked',
       condition:(v:any)=>!Animator.selected||v.target==='new'},
     duration:fields.duration,fps:fields.fps,
@@ -124,13 +129,34 @@ export function openBakeDialog(currentPose=false){
     rotationError:fields.rotationError,scaleError:fields.scaleError
   },v=>{
     if(!currentPose&&!hook.bake||currentPose&&!hook.captureCurrentPose)throw new Error('预览模块尚未就绪。');
-    const animation=Animator.selected,writeCurrent=v.target==='current',options=bakeOptions(v);
+    const writeCurrent=v.target==='current',options=bakeOptions(v);
+    const checkTarget=()=>{
+      if(project!==physicsStore.getCurrentProjectKey())throw new Error('项目已切换，取消写入。');
+      if(Animator.selected!==animation||writeCurrent&&!animation)throw new Error('所选动画已改变，取消写入。');
+    };
     void (async()=>{
       try{
+        checkTarget();
         const result=currentPose?hook.captureCurrentPose!():await hook.bake!(options);
-        if(project!==physicsStore.getCurrentProjectKey())throw new Error('项目已切换，取消写入。');
+        checkTarget();
+        const geometry=prepareBakedGeometry(result);
+        const plan=writeCurrent&&animation?replacementPlan(result,animation,geometry.groups):undefined;
+        const affected=geometry.affectedAnimations.length;
+        if(plan?.replaced.length||affected){
+          const lines:string[]=[];
+          if(plan?.replaced.length)lines.push(
+            `将删除当前动画中 ${plan.tracks.length} 根物理骨骼范围内的 ${plan.replaced.length} 个位置、旋转和缩放关键帧。`,
+            currentPose?'仅写入第 0 秒的姿态，不保留这些骨骼在其他时间的动作。':'将替换整条轨道，包括烘焙时长以外的关键帧。');
+          if(affected)lines.push(`辅助骨骼已变化，${affected} 个动画中的过期辅助骨骼轨道也会被移除。`);
+          await Promise.resolve();
+          const proceed=await new Promise<boolean>(resolve=>Blockbench.showMessageBox({
+            title:'确认替换动画数据',icon:'warning',message:lines.join('\n\n'),
+            buttons:['取消','确认替换'],confirm:0,cancel:0
+          },button=>resolve(button===1)));
+          if(!proceed)return;
+          checkTarget();
+        }
         if(writeCurrent){
-          if(!animation||Animator.selected!==animation)throw new Error('所选动画已改变，取消写入。');
           writeToCurrentAnimation(result,options.fps);
         }else addAnimation(result,v.name,options.fps);
         if(typeof Modes!=='undefined')Modes.options?.animate?.select?.();

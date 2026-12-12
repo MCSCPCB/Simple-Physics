@@ -39,17 +39,26 @@ export function sleepStep(rig){
   ];
 }
 export function sleepFinish(rig){
-  const ticks=sleepTicks(rig),keys=[...axes,...quat.map(k=>'q'+k)];
+  const ticks=sleepTicks(rig),keys=[...axes,...quat.map(k=>'q'+k)],groups=islands(rig);
+  // As in the original whole-rig sleep test, joints transmit support. Apply
+  // that rule per connected island so a raised limb can rest on its supported
+  // torso without borrowing support from an unrelated object.
+  const supported=i=>{
+    const group=groups.find(g=>g.includes(i))??[i];
+    if(rig.joints.some(j=>group.includes(j.a)&&rig.bodies[j.b].kinematic||
+      group.includes(j.b)&&rig.bodies[j.a].kinematic))return '1';
+    return group.map(j=>`v.body_support${j}${rig.bodies[j].driven?`||(${rig.bodies[j].driven})`:''}`).join('||');
+  };
   return [rig.bodies.map((body,i)=>{
     if(body.kinematic)return [];
     const b=`v.b${i}`,config=body.sleepSettings;
     const motion=axes.map(k=>`(${b}${k}-${b}prev${k})*(${b}${k}-${b}prev${k})`).join('+');
     const update=If(`v.body_sleep${i}<${ticks}`,[
       A(`v.body_sleep${i}`,config.enabled
-        ?`!v.recovery_hold&&(v.body_support${i}||v.gravity_pixels==0)&&(${dot(b+'v',b+'v')})<=${config.linear**2}&&(${motion})<=${(config.linear/rig.simulation.frequency)**2}&&(${dot(b+'w',b+'w')})<=${config.angular**2}?v.body_sleep${i}+1:0`:0)
+        ?`!v.recovery_hold&&((${supported(i)})||v.gravity_pixels==0)&&(${dot(b+'v',b+'v')})<=${config.linear**2}&&(${motion})<=${(config.linear/rig.simulation.frequency)**2}&&(${dot(b+'w',b+'w')})<=${config.angular**2}?v.body_sleep${i}+1:0`:0)
     ]);
     return body.driven?If(body.driven,A(`v.body_sleep${i}`,ticks),update):update;
-  }),islands(rig).map(group=>[
+  }),groups.map(group=>[
     A('t.island_sleep',group.map(i=>`v.body_sleep${i}`).reduce((a,b)=>`math.min(${a},${b})`)),
     group.map(i=>A(`v.body_sleep${i}`,'t.island_sleep'))
   ]),rig.bodies.map((body,i)=>body.kinematic?[]:If(`${body.driven?`!(${body.driven})&&`:''}(${sleeping(rig,i)})`,[

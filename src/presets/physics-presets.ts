@@ -236,7 +236,7 @@ export function createDefaultPhysicsWorld(): PhysicsWorldConfig {
       friction: 0.6,
       bounciness: 0.1,
       terrain: {
-        seed: 1,
+        seed: 63, // The center block starts at Y=0.
         amplitude: 8,
         scale: 24,
         roughness: 0.5

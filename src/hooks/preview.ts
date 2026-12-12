@@ -36,7 +36,7 @@ export interface IPhysicsPreviewHook {
   getCurveChainDiagnostics?():import('../types/physics').CurveChainDiagnostics[];
   exportGif?(options:import('../runtime/gif-export').GifExportOptions):Promise<void>;
   /** 唯一的模拟推进入口：固定时间步，播放与单步共用。 */
-  onAdvance(dt: number): void;
+  onAdvance(dt: number, render?: boolean): void;
   /** Restore/recompute a fixed-step simulation state at the chosen time. */
   onSeek(time: number): void | Promise<void>;
   /** 独立预览窗口打开或物理模式激活时触发 */

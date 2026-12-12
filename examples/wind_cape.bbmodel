@@ -1,0 +1,794 @@
+{
+  "meta": {
+    "format_version": "5.0",
+    "model_format": "bedrock",
+    "box_uv": true
+  },
+  "name": "wind_cape",
+  "model_identifier": "wind_cape",
+  "visible_box": [
+    1,
+    1,
+    0
+  ],
+  "variable_placeholders": "",
+  "multi_file_ruleset": "",
+  "variable_placeholder_buttons": [],
+  "bedrock_animation_mode": "entity",
+  "timeline_setups": [],
+  "unhandled_root_fields": {},
+  "simple_physics": {
+    "schemaVersion": 1,
+    "world": {
+      "useGravity": true,
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ],
+      "virtualGround": {
+        "enabled": true,
+        "mode": "plane",
+        "heightY": 0,
+        "friction": 0.6,
+        "bounciness": 0.1,
+        "terrain": {
+          "seed": 1,
+          "amplitude": 8,
+          "scale": 24,
+          "roughness": 0.5
+        }
+      },
+      "timeScale": 1,
+      "substepsPerFrame": 2,
+      "solverIterations": 6,
+      "useSplitImpulse": false,
+      "unitsPerMeter": 16,
+      "qualityPreset": "standard"
+    },
+    "groups": {
+      "c056d24b-7952-ab3e-e5cd-c84be1627a6c": {
+        "groupUuid": "c056d24b-7952-ab3e-e5cd-c84be1627a6c",
+        "curveChain": {
+          "enabled": false,
+          "mode": "chain",
+          "segmentGroupUuids": [],
+          "driveGroup": "",
+          "startEndpoint": {
+            "parentGroupUuid": "",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "fixedLength": 1
+          },
+          "endEndpoint": {
+            "parentGroupUuid": "",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "fixedLength": 1
+          },
+          "shapeRetention": 0.85,
+          "minStretch": 0.85,
+          "maxStretch": 1.15,
+          "maxBendAngle": 100,
+          "quality": "medium",
+          "references": [],
+          "calibrationMode": "joint"
+        },
+        "rigidBody": {
+          "enabled": false,
+          "preset": "default",
+          "type": "active",
+          "dynamic": true,
+          "animated": false,
+          "mass": 1,
+          "collisionShape": "box",
+          "colliderPosition": [
+            0,
+            0,
+            0
+          ],
+          "colliderRotation": [
+            0,
+            0,
+            0
+          ],
+          "collisionSource": "final",
+          "friction": 0.5,
+          "bounciness": 0,
+          "useMargin": false,
+          "collisionMargin": 0.04,
+          "dampingTranslation": 0.04,
+          "dampingRotation": 0.1,
+          "useDeactivation": false,
+          "startDeactivated": false,
+          "deactivateLinearVelocity": 0.4,
+          "deactivateAngularVelocity": 0.5,
+          "collisionCollections": [
+            1
+          ],
+          "fieldWeights": {
+            "gravity": 1,
+            "all": 1,
+            "wind": 1,
+            "force": 1,
+            "vortex": 1,
+            "turbulence": 1,
+            "magnetic": 1,
+            "drag": 1,
+            "harmonic": 1
+          },
+          "compoundShapes": []
+        },
+        "cloth": {
+          "enabled": false,
+          "preset": "cotton",
+          "sizeMode": "auto_from_group",
+          "planeAxis": "auto",
+          "manualWidth": 16,
+          "manualHeight": 16,
+          "subdivisionsU": 2,
+          "subdivisionsV": 2,
+          "qualitySteps": 5,
+          "vertexMass": 0.3,
+          "airDamping": 1,
+          "stiffness": {
+            "tension": 15,
+            "compression": 15,
+            "shear": 5,
+            "bending": 0.5
+          },
+          "damping": {
+            "tension": 5,
+            "compression": 5,
+            "shear": 5,
+            "bending": 0.5
+          },
+          "edgePins": {
+            "top": true,
+            "bottom": false,
+            "left": false,
+            "right": false,
+            "topCorners": false,
+            "depthRatio": 0.1,
+            "targetGroupUuid": ""
+          },
+          "pinZoneIds": [],
+          "pinStiffness": 1,
+          "shrinkFactor": 0,
+          "collisions": {
+            "enabled": true,
+            "quality": 2,
+            "objectCollisions": true,
+            "distanceMin": 0.015,
+            "friction": 5,
+            "selfCollisions": false,
+            "selfBudget": 256,
+            "selfDistanceMin": 0.015,
+            "selfFriction": 5
+          },
+          "fieldWeights": {
+            "gravity": 1,
+            "all": 1,
+            "wind": 1,
+            "force": 1,
+            "vortex": 1,
+            "turbulence": 1,
+            "magnetic": 1,
+            "drag": 1,
+            "harmonic": 1
+          }
+        },
+        "softBody": {
+          "enabled": false,
+          "preset": "jelly",
+          "pinZoneIds": [],
+          "subdivisions": 2,
+          "volumeStiffness": 1,
+          "friction": 0.5,
+          "mass": 1,
+          "speed": 1,
+          "useGoal": true,
+          "goalStrengthDefault": 0.7,
+          "goalStrengthMin": 0,
+          "goalStrengthMax": 1,
+          "goalStiffness": 0.5,
+          "goalDamping": 0.2,
+          "useEdges": true,
+          "pull": 0.5,
+          "push": 0.5,
+          "damp": 0.5,
+          "plasticity": 0,
+          "bending": 0.5,
+          "length": 0,
+          "useEdgeCollision": false,
+          "useFaceCollision": false,
+          "aerodynamicsType": "simple",
+          "aeroFactor": 0,
+          "useSelfCollision": false,
+          "selfCollisionBudget": 256,
+          "ballSize": 0.49,
+          "ballStiff": 1,
+          "ballDamp": 0.5,
+          "fieldWeights": {
+            "gravity": 1,
+            "all": 1,
+            "wind": 1,
+            "force": 1,
+            "vortex": 1,
+            "turbulence": 1,
+            "magnetic": 1,
+            "drag": 1,
+            "harmonic": 1
+          }
+        },
+        "collision": {
+          "enabled": false,
+          "preset": "standard",
+          "shape": "auto_cubes",
+          "colliderPosition": [
+            0,
+            0,
+            0
+          ],
+          "colliderRotation": [
+            0,
+            0,
+            0
+          ],
+          "damping": 0.1,
+          "thicknessOuter": 0.02,
+          "thicknessInner": 0.2,
+          "friction": 5,
+          "stickiness": 0,
+          "useSingleSided": false,
+          "overrideNormals": false,
+          "fieldAbsorption": 0
+        },
+        "interactions": {
+          "collisionCollections": [
+            1
+          ],
+          "excludeGroups": [],
+          "filterFields": false,
+          "fieldIds": [],
+          "maxCorrection": 0,
+          "excludeLinked": false
+        },
+        "seams": [],
+        "referencePoints": []
+      }
+    },
+    "virtualObjects": [],
+    "tracks": [],
+    "bindings": {
+      "c056d24b-7952-ab3e-e5cd-c84be1627a6c": {
+        "name": "body",
+        "path": "[\"body\"]"
+      },
+      "93c042bc-750d-5c43-c605-e18d28347698": {
+        "name": "cape",
+        "path": "[\"body\",\"cape\"]"
+      }
+    }
+  },
+  "resolution": {
+    "width": 64,
+    "height": 64
+  },
+  "elements": [
+    {
+      "name": "body",
+      "box_uv": true,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "scope": 0,
+      "allow_mirror_modeling": true,
+      "simple_physics_source_state": {},
+      "simple_physics_source": false,
+      "from": [
+        -4,
+        10,
+        -2
+      ],
+      "to": [
+        4,
+        24,
+        2
+      ],
+      "autouv": 0,
+      "color": 8,
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            4,
+            4,
+            12,
+            18
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            4,
+            4,
+            18
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            16,
+            4,
+            24,
+            18
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            12,
+            4,
+            16,
+            18
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            12,
+            4,
+            4,
+            0
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            20,
+            0,
+            12,
+            4
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "c36d7135-00e9-7455-0c57-7b83ca9cf64c"
+    },
+    {
+      "name": "cape",
+      "box_uv": true,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "scope": 0,
+      "allow_mirror_modeling": true,
+      "simple_physics_source_state": {},
+      "simple_physics_source": false,
+      "from": [
+        -5,
+        8,
+        3
+      ],
+      "to": [
+        5,
+        24,
+        4
+      ],
+      "autouv": 0,
+      "color": 3,
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "uv_offset": [
+        0,
+        24
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            1,
+            25,
+            11,
+            41
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            25,
+            1,
+            41
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            12,
+            25,
+            22,
+            41
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            11,
+            25,
+            12,
+            41
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            11,
+            25,
+            1,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            21,
+            24,
+            11,
+            25
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "29912644-3070-63a8-561f-668902831726"
+    }
+  ],
+  "groups": [
+    {
+      "name": "body",
+      "uuid": "c056d24b-7952-ab3e-e5cd-c84be1627a6c",
+      "export": true,
+      "locked": false,
+      "scope": 0,
+      "selected": false,
+      "visibility": true,
+      "_static": {
+        "properties": {},
+        "temp_data": {}
+      },
+      "origin": [
+        0,
+        24,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "bedrock_binding": "",
+      "color": 0,
+      "simple_physics": {},
+      "simple_physics_baked": false,
+      "children": [],
+      "reset": false,
+      "shade": true,
+      "mirror_uv": false,
+      "autouv": 0,
+      "isOpen": true,
+      "primary_selected": false
+    },
+    {
+      "name": "cape",
+      "uuid": "93c042bc-750d-5c43-c605-e18d28347698",
+      "export": true,
+      "locked": false,
+      "scope": 0,
+      "selected": false,
+      "visibility": true,
+      "_static": {
+        "properties": {},
+        "temp_data": {}
+      },
+      "origin": [
+        0,
+        24,
+        3
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "bedrock_binding": "",
+      "color": 0,
+      "simple_physics": {},
+      "simple_physics_baked": false,
+      "children": [],
+      "reset": false,
+      "shade": true,
+      "mirror_uv": false,
+      "autouv": 0,
+      "isOpen": true,
+      "primary_selected": false
+    }
+  ],
+  "outliner": [
+    {
+      "uuid": "c056d24b-7952-ab3e-e5cd-c84be1627a6c",
+      "isOpen": true,
+      "children": [
+        {
+          "uuid": "93c042bc-750d-5c43-c605-e18d28347698",
+          "isOpen": true,
+          "children": [
+            "29912644-3070-63a8-561f-668902831726"
+          ]
+        },
+        "c36d7135-00e9-7455-0c57-7b83ca9cf64c"
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "name": "wind_cape.png",
+      "path": "",
+      "folder": "",
+      "namespace": "",
+      "id": "0",
+      "group": "",
+      "scope": 0,
+      "width": 64,
+      "height": 64,
+      "uv_width": 64,
+      "uv_height": 64,
+      "particle": false,
+      "use_as_default": false,
+      "layers_enabled": false,
+      "sync_to_project": "",
+      "file_format": "png",
+      "render_mode": "default",
+      "render_sides": "auto",
+      "wrap_mode": "limited",
+      "pbr_channel": "color",
+      "fps": 7,
+      "force_translucent": false,
+      "frame_time": 1,
+      "frame_order_type": "loop",
+      "frame_order": "",
+      "frame_interpolate": false,
+      "visible": true,
+      "internal": true,
+      "saved": false,
+      "uuid": "df21cc0d-5442-49cd-5c48-edb62dc3188d",
+      "source": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACG0lEQVR4AexUsUoDQRAdrhFtBMGAhURF/0GwscgPxM7G3sIvsLb1I/wA/QFJJ1haCGmEmDaCmsouuu9INpvN5bKLXGZ3b8I9Mjvzkp1585LstH35W2dkVPOXCFBzA1C239wjTnAvQH4C3Bvgvj/r9d+JE+wCcDfAfb/8B3BvgPt+cQD3BrjvFwdwb4D7/uz26JU4sWoB7Puy884GccJuaNVn+Q/Y2T0gTqx64/Z94gBbkbqdxQF127g9rzigv71OdUbugMbFCbkA9nHhgQNuDMgFQKPdzguVAZwJynioTXgxvGsB0Oxa95uKgJqNIh5yNi/084wAoTdbRX+FAgyuRwS4XAge4MINkTMngDmMGRc1b9bNuIgbam5GAD3E4xsRoLrWORWbj86DB6iizqk4lGdZH1qA4dnnQq5ds8/mB8tqJi+UWAuweb+1sCe7Zp/ND5bVTF4osRYADTVuxsfWIRGgkjqnYvPRefAAVdQ5FcfyjCeetmsOYcZTxjQy62Y8ZYQfzQmAljEMgHgZwAOW8UKtFwoQarNV9CUCQNXn7IGGrR4Nrr4KgRo4vlzwQ0fugONRm1yAYVx44IAbA3IBBndP5AIM5MIDB9wYkAsQQ6NV9SgCVKVsLN8rDmh+/FCdkZwDfH96IoCvYqnxxQGpbdR3HnGAr2Kp8cUBqW3Udx5xgK9iqfHFAalt1HcecYCvYqnxxQGxb/S//f8BAAD//0oVOBoAAAAGSURBVAMAIBP231y6UAcAAAAASUVORK5CYII="
+    }
+  ],
+  "animations": [
+    {
+      "uuid": "4417b4cb-9e21-8f0b-83eb-0e1be89a1537",
+      "name": "animation.wind_cape.swing",
+      "loop": "loop",
+      "override": false,
+      "length": 2,
+      "snapping": 20,
+      "selected": true,
+      "saved": true,
+      "scope": 0,
+      "anim_time_update": "",
+      "blend_weight": "",
+      "start_delay": "",
+      "loop_delay": "",
+      "animators": {
+        "c056d24b-7952-ab3e-e5cd-c84be1627a6c": {
+          "name": "body",
+          "type": "bone",
+          "rotation_global": false,
+          "quaternion_interpolation": false,
+          "keyframes": [
+            {
+              "channel": "rotation",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "6b562cc9-10e4-914c-df6e-ff5e5c0cd06e",
+              "time": 0,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "rotation",
+              "data_points": [
+                {
+                  "x": "-20",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "d8e5d501-2782-bd15-8b90-5c196db5babf",
+              "time": 0.45,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "rotation",
+              "data_points": [
+                {
+                  "x": "12",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "f91bbbfa-ac0f-1e44-7393-41f03d39b093",
+              "time": 0.9,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "rotation",
+              "data_points": [
+                {
+                  "x": "-18",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "3976f980-c142-0817-110c-815084923883",
+              "time": 1.35,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "rotation",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "61b6935b-4c3f-f17a-60d0-6a5169163cc7",
+              "time": 1.8,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "rotation",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "2a579f4f-b907-bcb4-b81a-dfafb8e1342d",
+              "time": 2,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "position",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "3faeabae-961c-7202-18a5-b79fc2d608b9",
+              "time": 0,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "position",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "-5"
+                }
+              ],
+              "uuid": "aea089ae-d5f8-135a-2ed0-49b79018e1d6",
+              "time": 0.45,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "position",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "3"
+                }
+              ],
+              "uuid": "1bea5492-1f12-1dc6-66c7-36a737dea287",
+              "time": 0.9,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "position",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "-4"
+                }
+              ],
+              "uuid": "c769905e-77d4-fb6e-29e9-e9c131712ad4",
+              "time": 1.35,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "position",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "02ce23f0-b633-fbaa-8697-a456d0f70db7",
+              "time": 1.8,
+              "color": -1,
+              "interpolation": "linear"
+            },
+            {
+              "channel": "position",
+              "data_points": [
+                {
+                  "x": "0",
+                  "y": "0",
+                  "z": "0"
+                }
+              ],
+              "uuid": "b0a43eb3-888e-3456-381c-61e111f9b31b",
+              "time": 2,
+              "color": -1,
+              "interpolation": "linear"
+            }
+          ]
+        },
+        "93c042bc-750d-5c43-c605-e18d28347698": {
+          "name": "cape",
+          "type": "bone",
+          "rotation_global": false,
+          "quaternion_interpolation": false
+        }
+      }
+    }
+  ]
+}

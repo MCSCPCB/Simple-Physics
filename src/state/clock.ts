@@ -11,10 +11,10 @@ export class SimulationClock {
     advance(this.step, (this.frame + 1) * this.step);
     this.frame++;
   }
-  advance(realDelta: number, speed: number, run: (dt: number, time: number) => void): void {
+  advance(realDelta: number, speed: number, run: (dt: number, time: number, render: boolean) => void): void {
     this.accumulator += Math.min(Math.max(realDelta, 0), 0.1) * Math.max(speed, 0);
     while (this.accumulator + 1e-10 >= this.step) {
-      this.tick(run);
+      this.tick((dt,time)=>run(dt,time,this.accumulator+1e-10<2*this.step));
       this.accumulator -= this.step;
     }
   }

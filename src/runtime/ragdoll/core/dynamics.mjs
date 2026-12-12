@@ -93,8 +93,11 @@ function appendContact() {
         A('v.body_support'+i,1),
         ...(!BODIES[i].kinematic?BODIES.flatMap((body,j)=>body.animated?
           [If(`t.ci${other}==${j}`,A(`v.touchkin${i}_${j}`,1))]:[]):[]),
-        ...(!BODIES[i].kinematic?[If(choose('t.ci'+other,parts.map((body,j)=>body
-          ?`(${dot(`v.b${j}v`,`v.b${j}v`)})>0.000001||(${dot(`v.b${j}w`,`v.b${j}w`)})>0.000001`:'0')),A('v.body_sleep'+i,0))]:[])
+        // Contact wakes an already sleeping body. An awake body's quiet-time
+        // countdown belongs to sleepFinish; tiny motion of its resting neighbour
+        // must not clear that countdown on every contact manifold point.
+        ...(!BODIES[i].kinematic?[If(`(${sleeping(rig,i)})&&(${choose('t.ci'+other,parts.map((body,j)=>body
+          ?`(${dot(`v.b${j}v`,`v.b${j}v`)})>0.000001||(${dot(`v.b${j}w`,`v.b${j}w`)})>0.000001`:'0'))})`,A('v.body_sleep'+i,0))]:[])
       ]))];
     }):[]),
     dispatch('v.contact_count',slots,i=>[...contactKeys.map(k=>A('v.c'+i+'.'+k,'t.c'+k)),...(pagedContacts?[]:[0,1,2].map(k=>A('v.c'+i+'.l'+k,0)))]),
@@ -334,6 +337,9 @@ function contactSolve() {
         ...['friction','restitution'].map(key=>A('t.ground_'+key,terrainValue('t.material_index',key))),
       ]),
       loadBody('t.da',prefix+'ia'),loadBody('t.db',prefix+'ib'),
+      // Sleeping/static pairs have no response mass. Skip their equations,
+      // including the friction limit, which otherwise divides by zero.
+      If('t.daim+t.dbim>0',[
       A('t.relax',12/13),A('t.eps',4/(dt*dt*1e7*13)),A('t.stiff',friction+'?0:'+4/(dt*13)),
       If(friction,[
         // The reference axis is either X or Y. Preserve signed zero while
@@ -353,6 +359,7 @@ function contactSolve() {
       ]),
       saveDelta('t.da',prefix+'ia'),saveDelta('t.db',prefix+'ib'),
       dispatch('t.slot',page,i=>[0,1,2].map(k=>A(solvedContact(i,'l'+k),prefix+'l'+k)),page[0]),
+      ]),
       A('t.contact_id','t.contact_id+1'),
     ])])),A('t.phase','t.phase+1'),
   ])];

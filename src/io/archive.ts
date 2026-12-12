@@ -3,6 +3,7 @@ import { clone } from '../state/document';
 import type { Geometry } from '../runtime/rigid';
 import { compilePhysicsScene, isDeformable, type PhysicsScene } from '../runtime/scene';
 import { simulateCurveChainScene, curveChainBindPoses } from '../runtime/curve-chain';
+import { colliderPairBudget } from '../runtime/surface-collision';
 import type { BakedAnimation } from '../runtime/bake';
 import type { ExportPhysicsOptions, CurveChainDiagnostics } from '../types/physics';
 
@@ -91,8 +92,8 @@ function addGeometryFragments(files: PackFiles, source: Geometry, generated: Geo
 /** Only additions and required replacements; no original pack or model copy. */
 export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysicsOptions, previewDiagnostics:CurveChainDiagnostics[]=[]) {
   const deformable = isDeformable(scene);
-  validateExportOptions(options, deformable);
-  const source = deformable ? scene.sourceGeometry : scene.geometry;
+  validateExportOptions(options, deformable || Boolean(scene.curveChains?.meshHelpers.length));
+  const source = deformable ? scene.sourceGeometry : scene.curveChains?.sourceGeometry??scene.geometry;
   const paths = fragmentTarget(options, source), files: PackFiles = new Map();
   // No resource pack is available to scan for variable collisions. Give exports
   // a compact plugin namespace before expression-size splitting. Variables are
@@ -137,8 +138,25 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
     ].map(key=>[key,program.names.get(`v.cc${i}_${key}`)]))])),
     diagnostics,warnings
   }));
-  return { files, program, diagnostics, warnings };
+  const rigid=deformable?scene.rigid:scene;
+  const expressions:string[]=[...program.initializeSources,...program.preAnimationSources,
+    ...Object.values(program.computeAnimations).map((a:any)=>a.anim_time_update)];
+  const stats={
+    particles:deformable?scene.points.length:0,
+    tiles:deformable?scene.tiles.length:0,
+    helpers:scene.geometry.bones.length-source.bones.length,
+    flexiblePairs:deformable?colliderPairBudget(scene):0,
+    rigidPairs:rigid?.rig.shapePairs.length??0,
+    flexibleIterations:deformable?program.phases?.iterations??Math.max(...scene.owners.map(o=>o.iterations)):0,
+    rigidIterations:rigid?.rig.bodies.length?scene.document.world.solverIterations:0,
+    definitions:Object.keys(program.computeAnimations).length,
+    calls:program.computeOrder.length,
+    maxExpression:expressions.reduce((n,s)=>Math.max(n,s.length),0),
+    jsonBytes:[...files.values()].reduce((n,data)=>n+data.byteLength,0)
+  };
+  return { files, program, diagnostics, warnings, stats };
 }
+export type FragmentStats=ReturnType<typeof buildPhysicsFragments>['stats'];
 
 export function buildBakedFragments(source: Geometry, result: BakedAnimation, options: ExportPhysicsOptions): PackFiles {
   validateExportOptions(options, Boolean(geometryFragment(source, result.geometry)));

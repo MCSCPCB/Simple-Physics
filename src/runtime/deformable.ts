@@ -1,17 +1,18 @@
 import type { DeformableScene, Link, Point, Tet, Tile } from './deformable-geometry';
-import { A, If, Loop, emit, axes, cross, dot, sub, normalize, vector, rotate as rotateExpression } from './ragdoll/core/expression.mjs';
+import { A, If, Loop, emit, axes, cross, dot, sub, normalize, vector, dispatch, rotate as rotateExpression } from './ragdoll/core/expression.mjs';
 import { splitStatements } from './ragdoll/core/chunks.mjs';
 import { minifier } from './ragdoll/core/minify.mjs';
 import { executor } from './ragdoll/preview/evaluator.js';
 import { testMath } from './ragdoll/core/program.mjs';
 import { modelRotation, rotate } from './ragdoll/core/math.mjs';
-import { isTerrainBlockSolid } from './terrain';
+import { isTerrainBlockSolid, previewGroundPosition } from './terrain';
 import { activeFields, effectiveField, spatialField, sampleFields } from './fields';
-import { sleepTerrainWatch } from './deformable-cache';
+import { sleepTerrainWatch, frameTerrainCache } from './deformable-cache';
 import { specializeNodes } from './specialize';
+import { expressionCompactor } from './expression-compact';
 import { compileRigidScene } from './rigid';
 import { selfCollisionProgram } from './self-collision';
-import { pointCollisionProgram, surfaceCollisionProgram } from './surface-collision';
+import { pointCollisionProgram, surfaceCollisionProgram, attachedSurfaceProgram } from './surface-collision';
 import { parameter, parameterProgram, hasParameter } from './parameters';
 import type { SimulationSnapshot } from './history';
 
@@ -26,9 +27,12 @@ const flat = (nodes:any):any[] => [nodes].flat(Infinity);
 const length = (s:string) => `math.sqrt(${dot(s,s)})`;
 const yawMap=(x:string,y:string,z:string)=>[`v.dcy*(${x})+v.dsy*(${z})`,y,`v.dsy*(${x})-v.dcy*(${z})`];
 const solid = "q.relative_block_has_any_tag(t.blockx+0.5-q.position(0),t.blocky+0.5-q.position(1),t.blockz+0.5-q.position(2),'minecraft:is_axe_item_destructible','minecraft:is_hoe_item_destructible','minecraft:is_pickaxe_item_destructible','minecraft:is_shovel_item_destructible','not_feature_replaceable')";
-const terrainProbe=(i:number,radius:string)=>[
-  xyz.map(a=>A(`t.block${a}`,`math.floor(${p(i,a)}/v.dunits+v.dbase${a})`)),A('t.solid',solid),
-  If('!t.solid',[A('t.blocky',`math.floor((${p(i,'y')}-${radius}-0.0001)/v.dunits+v.dbasey)`),A('t.solid',solid)])
+const terrainProbe=(position:string[],radius:string)=>[
+  xyz.map((a,k)=>A(`t.block${a}`,`math.floor(${position[k]}/v.dunits+v.dbase${a})`)),frameTerrainCache(solid),
+  If(`!t.solid&&(${position[1]}-${radius}-0.0001)/v.dunits+v.dbasey<t.blocky`,[
+    A('t.below',`math.floor((${position[1]}-${radius}-0.0001)/v.dunits+v.dbasey)`),
+    A('t.blocky','t.below'),frameTerrainCache(solid)
+  ])
 ];
 
 // ClothPhysics euler()/R, Rz(-rz) Ry(ry) Rx(-rx). Query TRS is sampled before
@@ -77,13 +81,18 @@ function frame(bone:string, index:number, scene:DeformableScene, nativeOnly=fals
   ];
   return [
     A('t.bone',`q.bone_orientation_trs('${bone.toLowerCase()}')`),
-    A('t.ca','math.cos(t.bone.r.x)'),A('t.sa','-math.sin(t.bone.r.x)'),
-    A('t.cb','math.cos(t.bone.r.y)'),A('t.sb','math.sin(t.bone.r.y)'),
-    A('t.cc','math.cos(t.bone.r.z)'),A('t.sc','-math.sin(t.bone.r.z)'),
     A(`v.dfs${index}`,'math.abs(t.bone.s.x)'),
     A(`v.dfh${index}`,'math.abs(t.bone.s.x)<0.000001||math.abs(t.bone.s.y)<0.000001||math.abs(t.bone.s.z)<0.000001'),
     xyz.map((a,k)=>A(`v.dft${index}${a}`,`v.dorigin${a}+(${yawMap('t.bone.t.x','t.bone.t.y','t.bone.t.z')[k]})`)),
-    [0,1,2].map(j=>yawMap(r[0][j],r[1][j],r[2][j]).map((value,k)=>A(`v.dfr${index}${k}${j}`,value)))
+    If(nativeOnly?'1':`!v.dframe${index}ready||v.dframe${index}cy!=v.dcy||v.dframe${index}sy!=v.dsy||`+
+      xyz.map(a=>`v.dframe${index}${a}!=t.bone.r.${a}`).join('||'),[
+      A('t.ca','math.cos(t.bone.r.x)'),A('t.sa','-math.sin(t.bone.r.x)'),
+      A('t.cb','math.cos(t.bone.r.y)'),A('t.sb','math.sin(t.bone.r.y)'),
+      A('t.cc','math.cos(t.bone.r.z)'),A('t.sc','-math.sin(t.bone.r.z)'),
+      [0,1,2].map(j=>yawMap(r[0][j],r[1][j],r[2][j]).map((value,k)=>A(`v.dfr${index}${k}${j}`,value))),
+      xyz.map(a=>A(`v.dframe${index}${a}`,`t.bone.r.${a}`)),
+      A(`v.dframe${index}cy`,'v.dcy'),A(`v.dframe${index}sy`,'v.dsy'),A(`v.dframe${index}ready`,1)
+    ])
   ];
 }
 const worldPoint=(index:number,point:number[],k:number)=>`v.dft${index}${xyz[k]}+(${point.map((q,j)=>`${n(q)}*v.dfr${index}${k}${j}`).join('+')})*v.dfs${index}`;
@@ -114,6 +123,11 @@ export function deformableProgram(scene:DeformableScene) {
     :`math.lerp(${oldAnchor(i,a)},${anchor(i,a)},(v.dstep+1)/v.dsteps)`;
   const ownerScale=(owner:number)=>`v.dfs${boneIndex.get(owners[owner].bone)}`;
   const terrainPoints=points.flatMap((point,i)=>fixed(point)||owners[point.owner].config.cloth.enabled&&!owners[point.owner].config.cloth.collisions.enabled?[]:[i]);
+  const terrainInput=(ids:number[])=>dispatch('t.terrainindex',ids,(i:number)=>[
+    xyz.map(a=>A('t.terrainp'+a,p(i,a))),
+    A('t.terrainradius',`${n(points[i].radius)}*${ownerScale(points[i].owner)}`),
+    A('t.terrainmass',n(invMass[i]))
+  ]);
   const watch=sleepTerrainWatch(terrainPoints.map(i=>({position:xyz.map(a=>p(i,a)),radius:`${n(points[i].radius)}*${ownerScale(points[i].owner)}`})),solid);
   const driven=(point:Point)=>!point.passive&&(point.pin>0||owners[point.owner].config.softBody.enabled&&owners[point.owner].config.softBody.useGoal);
   const translationAnchor=points.findIndex(point=>driven(point)&&!point.attachment);
@@ -165,6 +179,9 @@ export function deformableProgram(scene:DeformableScene) {
   };
   const capture=[
     parameterProgram(document),
+    // Bounded frame counter remains exactly representable in float32.
+    If('v.dcellstamp>=65535',Array.from({length:8},(_,i)=>A(`v.dcell${i}stamp`,0))),
+    A('v.dcellstamp','math.mod(v.dcellstamp,65535)+1'),
     points.map((point,i)=>typeof invMass[i]==='string'?A(n(invMass[i]),`(${hardPin(point)})?0:${n(1/point.mass)}`):[]),
     A('v.dcy','math.cos(q.body_y_rotation)'),A('v.dsy','math.sin(q.body_y_rotation)'),
     A('v.dunits','1/math.max(q.model_scale,0.000001)'),
@@ -181,7 +198,15 @@ export function deformableProgram(scene:DeformableScene) {
     xyz.map(a=>A(`v.dorigin${a}`,`(v.dnow${a}-v.dbase${a})*v.dunits`)),
     bones.map((bone,i)=>frame(bone,i,scene)),
     fieldCapture,
-    points.map((point,i)=>point.passive?[]:xyz.map((a,k)=>A(anchor(i,a),worldPoint(boneIndex.get(point.bone)!,point.local,k)))),
+    // Only pins/goals need a live animation target. Free particles consume
+    // their binding pose on reset; recapturing it during sleep wasted most of
+    // the stationary cloth work. Scale changes must precede that reset gate.
+    owners.map((_,i)=>[If(`math.abs(${ownerScale(i)}-v.dscale${i})>0.00001`,A('v.dreset',1)),A(`v.dscale${i}`,ownerScale(i))]),
+    points.map((point,i)=>{
+      if(point.passive)return [];
+      const capture=xyz.map((a,k)=>A(anchor(i,a),worldPoint(boneIndex.get(point.bone)!,point.local,k)));
+      return driven(point)?capture:If('v.dreset',capture);
+    }),
     scene.colliders.map((c,i)=>{
       const f=boneIndex.get(c.bone)!, q=modelRotation(c.rotation);
       return [xyz.map((a,k)=>A(`v.dct${i}${a}`,worldPoint(f,c.center,k))),
@@ -195,8 +220,6 @@ export function deformableProgram(scene:DeformableScene) {
           A(`v.dce${i}${a}`,[0,1,2].map(l=>`math.abs(v.dcr${i}${k}${l})`).join('+'))
         ])];
     }),
-    // A change of scale changes all rest lengths/volumes; reseed consistently.
-    owners.map((_,i)=>[If(`math.abs(${ownerScale(i)}-v.dscale${i})>0.00001`,A('v.dreset',1)),A(`v.dscale${i}`,ownerScale(i))]),
     If('v.dreset',[
       points.map((point,i)=>point.passive?[]:xyz.map(a=>[A(p(i,a),anchor(i,a)),A(`v.dq${i}${a}`,anchor(i,a)),A(oldAnchor(i,a),anchor(i,a)),A(velocity(i,a),0)])),
       A('v.dacc',0),A('v.dquiet',0),A('v.dsleep',0),A('v.dready',1)
@@ -214,12 +237,9 @@ export function deformableProgram(scene:DeformableScene) {
       [...xyz.flatMap(a=>[`t${i}${a}`,`h${i}${a}`]),...[0,1,2].flatMap(k=>[0,1,2].map(j=>`r${i}${k}${j}`))].map(k=>[
       A('v.dchanged',`math.max(v.dchanged,math.abs(v.dc${k}-v.dlastc${k}${k[0]==='t'?`-v.dcarry${k.slice(-1)}`:''}))`),A(`v.dlastc${k}`,`v.dc${k}`)])
     ]),
-    // Preserve active-frame terrain/quiet semantics. Sleeping frames poll one
-    // exact registry of unique cells instead of repeating per-particle probes.
-    If('!v.dsleep',terrainPoints.map(i=>[
-      terrainProbe(i,`${n(points[i].radius)}*${ownerScale(points[i].owner)}`),
-      If(`t.solid!=v.dterrain${i}`,A('v.dchanged',1)),A(`v.dterrain${i}`,'t.solid')
-    ])),
+    // Awake particles already query terrain in the contact pass. Record its
+    // first-iteration result there instead of running a duplicate full scan.
+    // Sleeping grids still poll every watched cell before deciding to wake.
     // Field dependency signatures avoid re-sampling every sleeping particle.
     // Uniform fields ignore translation; spatial fields compare relative
     // translation. Time-varying fields are never treated as constant.
@@ -234,10 +254,14 @@ export function deformableProgram(scene:DeformableScene) {
     fields.some(field=>field.fieldType==='turbulence'||field.fieldType==='wind'&&field.noiseAmount)
       ?A('v.dfieldtime','q.life_time'):[],
     If('v.dsleep',[
+      // A common translation over elapsed time is wearer motion: it must
+      // excite cloth inertia/air drag. Only zero-time re-positioning can carry
+      // a sleeping shape without integration.
+      If('q.delta_time>0&&(v.dcarryx!=0||v.dcarryy!=0||v.dcarryz!=0)',A('v.dchanged',1)),
       // An injected velocity or particle displacement is an external impulse,
       // not an unchanged sleeping pose.
       points.map((point,i)=>point.passive?[]:If(xyz.map(a=>
-        `math.abs(${velocity(i,a)})>0.0000001||math.abs(${p(i,a)}-v.dcachedp${i}${a})>0.0000001`).join('||'),A('v.dchanged',1))),
+        `${velocity(i,a)}*${velocity(i,a)}>0.00000000000001||(${p(i,a)}-v.dcachedp${i}${a})*(${p(i,a)}-v.dcachedp${i}${a})>0.00000000000001`).join('||'),A('v.dchanged',1))),
       If('v.dchanged>0.0000001',A('v.dchanged',1)),
       If('v.dwatchvalid',watch.check),
       If('math.abs(v.dcarryx)+math.abs(v.dcarryy)+math.abs(v.dcarryz)>0',[
@@ -305,9 +329,8 @@ export function deformableProgram(scene:DeformableScene) {
     return [
       xyz.map(k=>A(`t.d${k}`,`${p(b,k)}-${p(a,k)}`)),
       A('t.len',`math.max(${length('t.d')},0.000001)`),
-      A('t.rest',rest),
-      If(`${link.pull&&link.push?'1':link.pull?'t.len>t.rest':'t.len<=t.rest'}&&(${mass})>0`,[
-        A('t.correction',`(t.len-t.rest)/(t.len*(${mass}+(${pull===push?pull:`t.len>t.rest?${pull}:${push}`})))`),
+      If(`${link.pull&&link.push?'1':link.pull?`t.len>${rest}`:`t.len<=${rest}`}&&(${mass})>0`,[
+        A('t.correction',`(t.len-${rest})/(t.len*(${mass}+(${pull===push?pull:`t.len>${rest}?${pull}:${push}`})))`),
         xyz.map(k=>[wa?A(p(a,k),`${p(a,k)}+t.d${k}*t.correction*${n(wa)}`):[],
           wb?A(p(b,k),`${p(b,k)}-t.d${k}*t.correction*${n(wb)}`):[]])
       ])
@@ -346,40 +369,48 @@ export function deformableProgram(scene:DeformableScene) {
     const factor=shared(`(${stiffness})>=1?1:1-math.exp(-(${stiffness})*v.dh${point.owner}*12)`);
     return xyz.map(a=>A(p(i,a),`${p(i,a)}+(${stepTarget(point,i,a)}-${p(i,a)})*${factor}`));
   });
-  const contacts=points.map((point,i)=>{
-    const owner=owners[point.owner],cloth=owner.config.cloth.enabled,c=owner.config.cloth;
-    if(fixed(point) || cloth&&!c.collisions.enabled)return [];
-    const radius=`${n(point.radius)}*${ownerScale(point.owner)}`;
+  const contacts=owners.map((owner,ownerIndex)=>{
+    const cloth=owner.config.cloth.enabled,c=owner.config.cloth;
+    const ids=terrainPoints.filter(i=>points[i].owner===ownerIndex);
+    if(!ids.length)return [];
+    const radius='t.terrainradius';
     const interactions=owner.config.interactions;
-    return If(`${n(invMass[i])}>0`,[
+    return [A('t.terrainindex',0),Loop(ids.length,[
+      terrainInput(ids),If('t.terrainmass>0',[
       // Same block-tag approximation used by the supplied physics samples.
       // It approximates solid blocks as unit boxes; it does not query voxel shapes.
-      terrainProbe(i,radius),
+      terrainProbe(xyz.map(a=>'t.terrainp'+a),radius),
+      If('v.diteration==0',dispatch('t.terrainindex',ids,(i:number)=>[
+        If(`t.solid!=v.dterrain${i}`,A('v.dchanged',1)),A(`v.dterrain${i}`,'t.solid')
+      ])),
       If('t.solid',[
-        xyz.map(a=>A(`t.local${a}`,`${p(i,a)}-(t.block${a}+0.5-v.dbase${a})*v.dunits`)),
+        xyz.map(a=>A(`t.local${a}`,`t.terrainp${a}-(t.block${a}+0.5-v.dbase${a})*v.dunits`)),
         xyz.map(a=>A(`t.pen${a}`,`v.dunits*0.5+${radius}-math.abs(t.local${a})`)),
         If('t.penx>=0&&t.peny>=0&&t.penz>=0',[
           A('t.axis','t.penx<t.peny?(t.penx<t.penz?0:2):(t.peny<t.penz?1:2)'),
+          dispatch('t.terrainindex',ids,(i:number)=>[
           xyz.map((a,k)=>[
             A(`v.dcontact${i}${a}`,`t.axis==${k}?(t.local${a}<0?-1:1):0`),
-            A(p(i,a),`${p(i,a)}+v.dcontact${i}${a}*${interactions.maxCorrection?`math.min(t.pen${a},${interactions.maxCorrection}*${ownerScale(point.owner)})`:`t.pen${a}`}`)
+            A(p(i,a),`${p(i,a)}+v.dcontact${i}${a}*${interactions.maxCorrection?`math.min(t.pen${a},${interactions.maxCorrection}*${ownerScale(ownerIndex)})`:`t.pen${a}`}`)
           ]),
           A(`v.dfriction${i}`,Math.sqrt((cloth?c.collisions.friction:owner.config.softBody.friction)*document.world.virtualGround.friction)),
           A(`v.ddamping${i}`,0),A(`v.drestitution${i}`,document.world.virtualGround.bounciness),
-          A(`v.dincoming${i}`,xyz.map(a=>`${velocity(i,a)}*v.dcontact${i}${a}`).join('+')),A(`v.dtouch${i}`,1)
+          A(`v.dincoming${i}`,xyz.map(a=>`${velocity(i,a)}*v.dcontact${i}${a}`).join('+')),A(`v.dtouch${i}`,1)])
         ])
       ])
-    ]);
+    ]),A('t.terrainindex','t.terrainindex+1')])];
   });
   const iterations=Math.max(...owners.map(o=>o.iterations));
-  const objects=pointCollisionProgram(scene,boneIndex,invMass);
-  const surfaces=surfaceCollisionProgram(scene,boneIndex,invMass);
+  const attachedSurfaces=attachedSurfaceProgram(scene,boneIndex,invMass);
+  const objects=pointCollisionProgram(scene,boneIndex,invMass,attachedSurfaces.map(s=>!!s));
+  const surfaces=surfaceCollisionProgram(scene,boneIndex,invMass,attachedSurfaces);
   const solve=ownerOrder.map(i=>[attachedAnchors(i),attachPins(i),If(`v.diteration<${owners[i].iterations}&&v.dh${i}>0`,[
     links.filter(l=>l.owner===i).map(linkConstraint),tets.filter(t=>t.owner===i).map(volumeConstraint),
     points.map((point,j)=>point.owner===i?goals[j]:[]),
     objects[i],
-    points.map((point,j)=>point.owner===i?contacts[j]:[]),
-    surfaces[i]
+    contacts[i],
+    attachedSurfaces[i]?[attachedSurfaces[i]!.nodes,attachedSurfaces[i]!.exclusive
+      ?If(attachedSurfaces[i]!.fallback,surfaces[i]):surfaces[i]]:surfaces[i]
   ])]);
   const velocities=points.map((point,i)=>{
     if(fixed(point))return [];
@@ -429,18 +460,35 @@ export function deformableProgram(scene:DeformableScene) {
       // Ordinary hard pins use live bone targets, including high-FPS frames
       // without a substep. Deformable targets are read in dependency order.
       xyz.map(a=>A(`t.d${a}`,`((${hardPin(point)})?${anchor(i,a)}:${p(i,a)})-v.dorigin${a}`)),
+      point.attachment?[]:If('!v.dfitall',A(`v.dpointdirty${i}`,
+        ['v.dcy*t.dx+v.dsy*t.dz','t.dy','v.dsy*t.dx-v.dcy*t.dz'].map((value,k)=>
+          `(${value})!=v.dr${i}${xyz[k]}+t.renderShift${xyz[k]}`).join('||'))),
       A(`v.dr${i}x`,'v.dcy*t.dx+v.dsy*t.dz'),A(`v.dr${i}y`,'t.dy'),A(`v.dr${i}z`,'v.dsy*t.dx-v.dcy*t.dz'),
       point.attachment?If(hardPin(point),xyz.map(a=>A(`v.dr${i}${a}`,weighted(point,id=>`v.dr${id}${a}`)))):[]
     ];
   };
+  const cachedRenderPoint=(point:Point,i:number)=>!point.passive&&!point.attachment?renderPoint(point,i):[
+    If('!v.dfitall',xyz.map(a=>A('t.previous'+a,`v.dr${i}${a}`))),
+    renderPoint(point,i),
+    If('!v.dfitall',A(`v.dpointdirty${i}`,xyz.map(a=>`v.dr${i}${a}!=t.previous${a}+t.renderShift${a}`).join('||')))
+  ];
   const finish=[
     If('v.drenderdirty',[
+    A('v.dfitall','v.dsteps>0||v.dreset||!v.dfitready||v.dcy!=v.drendercy||v.dsy!=v.drendersy'),
+    If('!v.dfitall',[
+      xyz.map(a=>A('t.renderDelta'+a,`v.drenderorigin${a}-v.dorigin${a}`)),
+      A('t.renderShiftx','v.dcy*t.renderDeltax+v.dsy*t.renderDeltaz'),A('t.renderShifty','t.renderDeltay'),
+      A('t.renderShiftz','v.dsy*t.renderDeltax-v.dcy*t.renderDeltaz')
+    ]),
     // Convert world-space simulated points back into this actor's model frame.
     ownerOrder.map(owner=>[
-      points.map((point,i)=>point.owner===owner&&!point.passive?renderPoint(point,i):[]),
-      points.map((point,i)=>point.owner===owner&&point.passive?renderPoint(point,i):[])
+      points.map((point,i)=>point.owner===owner&&!point.passive?cachedRenderPoint(point,i):[]),
+      points.map((point,i)=>point.owner===owner&&point.passive?cachedRenderPoint(point,i):[])
     ]),
-    tiles.map((tile,i)=>fitTile(tile,i)),
+    // Between physics substeps, only tiles touched by a live pin or another
+    // changed point need a new SVD. Translation is still updated for all tiles.
+    tiles.map((tile,i)=>fitTile(tile,i,`v.dfitall||${tile.ids.map(id=>`v.dpointdirty${id}`).join('||')}`)),
+    A('v.dfitready',1),
     ],[
       // Rigid translation changes only the output translation, not the SVD.
       xyz.map(a=>A(`t.d${a}`,`v.dcarry${a}-(v.dorigin${a}-v.drenderorigin${a})`)),
@@ -453,7 +501,7 @@ export function deformableProgram(scene:DeformableScene) {
       ])
     ]),
     xyz.map(a=>A(`v.drenderorigin${a}`,`v.dorigin${a}`)),A('v.drendercy','v.dcy'),A('v.drendersy','v.dsy'),
-    If('v.dsteps>0&&v.drenderdirty',points.map((point,i)=>point.passive?[]:xyz.map(a=>A(oldAnchor(i,a),anchor(i,a))))),
+    If('v.dsteps>0&&v.drenderdirty',points.map((point,i)=>driven(point)?xyz.map(a=>A(oldAnchor(i,a),anchor(i,a))):[])),
     If('v.dsleep&&!v.dcachevalid',[
       points.map((point,i)=>point.passive?[]:xyz.map(a=>A(`v.dcachedp${i}${a}`,p(i,a)))),A('v.dcachevalid',1)
     ]),
@@ -473,10 +521,11 @@ export function deformableProgram(scene:DeformableScene) {
 /** ClothPhysics cell(): closed-form 2×2 SVD, split rotation / scale / rotation.
  * Four corners determine one least-squares parallelogram; no JS-only deformation.
  */
-function fitTile(tile:Tile,i:number) {
+function fitTile(tile:Tile,i:number,changed='1') {
   const [a,b,c,d]=tile.ids,v=(id:number,k:string)=>`v.dr${id}${k}`,out=(s:string)=>output(i,s);
   return [
     xyz.map(k=>A('t.m'+k,`(${v(a,k)}+${v(b,k)}+${v(c,k)}+${v(d,k)})*.25`)),
+    If(changed,[
     xyz.map(k=>A('t.h'+k,`(${v(b,k)}-${v(a,k)}+${v(d,k)}-${v(c,k)})*${n(1/(2*tile.width))}`)),
     xyz.map(k=>A('t.i'+k,`(${v(a,k)}-${v(c,k)}+${v(b,k)}-${v(d,k)})*${n(1/(2*tile.height))}`)),
     A('t.la',`math.max(${length('t.h')},0.000001)`),xyz.map(k=>A('t.f'+k,`t.h${k}/t.la`)),
@@ -489,8 +538,9 @@ function fitTile(tile:Tile,i:number) {
     A('t.u0','t.cp*t.fx+t.sp*t.kx'),A('t.u1','t.cp*t.fy+t.sp*t.ky'),A('t.u2','t.cp*t.fz+t.sp*t.kz'),
     A('t.u3','t.cp*t.kz-t.sp*t.fz'),A('t.u4','t.fx*t.ky-t.fy*t.kx'),
     A(out('rx'),'-math.atan2(t.u3,t.u4)'),A(out('ry'),'math.asin(math.clamp(-t.u2,-1,1))'),A(out('rz'),'-math.atan2(t.u1,t.u0)'),
-    xyz.map((k,j)=>A(out('p'+k),`t.m${k}-${n(tile.pivot[j])}`)),
     A(out('sx'),'t.sq+t.sw'),A(out('sy'),'math.max(t.sq-t.sw,0.000001)'),A(out('iz'),'(t.a1-t.a2)*.5')
+    ]),
+    xyz.map((k,j)=>A(out('p'+k),`t.m${k}-${n(tile.pivot[j])}`))
   ];
 }
 
@@ -499,7 +549,8 @@ export function compileDeformableScene(scene:DeformableScene,id:string,reservedN
   const rigid=scene.rigid?compileRigidScene(scene.rigid,id+'_rigid',reservedNames):undefined;
   const initial=[...(rigid?.initialize??[]),...raw.initialize];
   const namespace=minifier({frequencyText:emit([initial,rigid?.frameChunks??[],raw.frameChunks]),reservedNames,variablePrefix});
-  const source=(nodes:any[])=>namespace(emit(nodes));
+  const compact=expressionCompactor();
+  const source=(nodes:any[])=>namespace(emit(nodes,'molang',{expression:compact}));
   const split=(nodes:any[],suffix:string)=>splitStatements(nodes,source,{limit:63000,target:60000,prefix:`d_${suffix}`});
   // Compile each kernel once, then repeat ordered animation references. This is
   // the same carrier-animation technique as Simple-Ragdoll/core/compute.mjs.
@@ -565,10 +616,10 @@ export function compileDeformableScene(scene:DeformableScene,id:string,reservedN
 
 export function simulateDeformableScene(scene:DeformableScene,poses:Record<string,any>,program=compileDeformableScene(scene,'preview')) {
   const compile=executor({indexed:true}),byName=new Map(Object.entries(poses).map(([name,pose])=>[name.toLowerCase(),pose]));
-  const ground=scene.document.world.virtualGround,groundOffset=-ground.heightY/16;
+  const ground=scene.document.world.virtualGround,position=previewGroundPosition(ground),groundOffset=position(1);
   const q={delta_time:0,life_time:0,frame_alpha:1,body_y_rotation:0,model_scale:1/16,
     health:20,max_health:20,is_alive:1,death_ticks:0,is_baby:0,
-    position:(axis:number)=>axis===1?groundOffset:0,
+    position,
     bone_orientation_trs:(name:string)=>byName.get(name.toLowerCase()),
     relative_block_has_any_tag:(x:number,y:number,z:number,...tags:string[])=>Number(!tags.some(t=>t==='water'||t==='lava')&&isTerrainBlockSolid(ground,x,y,z,groundOffset,q.position(0),q.position(2)))};
   let seed=12345;
@@ -588,8 +639,14 @@ export function simulateDeformableScene(scene:DeformableScene,poses:Record<strin
   const step=(dt:number)=>{q.delta_time=dt;q.life_time+=dt;for(const run of steps){compile.resetTemps(scope);run(scope);}};
   initialize(scope);step(0);if(scene.rigid)step(0);
   return {scope,step,
-    snapshot:():SimulationSnapshot=>({variables:structuredClone({...scope.v}),time:q.life_time,seed}),
-    restore:(saved:SimulationSnapshot)=>{for(const key of Object.keys(scope.v))scope.v[key]=structuredClone(saved.variables[key]);q.life_time=saved.time;q.delta_time=0;seed=saved.seed??12345;compile.resetTemps(scope);},
+    snapshot:(compact=false):SimulationSnapshot=>compact
+      ?{variables:{},slots:compile.checkpoint(scope),time:q.life_time,seed}
+      :{variables:structuredClone({...scope.v}),time:q.life_time,seed},
+    restore:(saved:SimulationSnapshot)=>{
+      if(saved.slots)compile.restoreCheckpoint(scope,saved.slots);
+      else for(const key of Object.keys(scope.v))scope.v[key]=structuredClone(saved.variables[key]);
+      q.life_time=saved.time;q.delta_time=0;seed=saved.seed??12345;compile.resetTemps(scope);
+    },
     setPoses:(poses:Record<string,any>)=>{byName.clear();for(const [name,pose]of Object.entries(poses))byName.set(name.toLowerCase(),pose);},
     transforms:()=>channelPrograms.map(c=>{
       const result:any={bone:c.bone,position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]};

@@ -8,6 +8,29 @@ import { A, If, Loop, axes, choose, dispatch } from './ragdoll/core/expression.m
  * collisions, periodic polling, or JS-only terrain assumptions are involved.
  */
 type WatchPoint={position:string[];radius:string};
+
+/** Direct-mapped cache of exact integer block coordinates, valid for one
+ * rendered frame only. Collisions in the hash replace a slot, never a result.
+ * Like ClothPhysics's environment samples, reuse queries while solving; test
+ * full coordinates and a frame stamp so moving particles and edited terrain
+ * cannot reuse a different block or a result from a previous frame. */
+export function frameTerrainCache(solid:string,slots=8) {
+  const xyz=axes as string[],ids=Array.from({length:slots},(_,i)=>i);
+  return [
+    A('t.dcellslot',`math.mod(t.blockx+3*t.blocky+5*t.blockz,${slots})`),
+    If('t.dcellslot<0',A('t.dcellslot',`t.dcellslot+${slots}`)),
+    dispatch('t.dcellslot',ids,(i:number)=>{
+      const prefix=`v.dcell${i}`;
+      return [
+        If(`${prefix}stamp!=v.dcellstamp||${xyz.map(a=>`${prefix}${a}!=t.block${a}`).join('||')}`,[
+          A(`${prefix}s`,solid),A(`${prefix}stamp`,'v.dcellstamp'),
+          xyz.map(a=>A(prefix+a,'t.block'+a))
+        ]),
+        A('t.solid',`${prefix}s`)
+      ];
+    })
+  ];
+}
 export function sleepTerrainWatch(points:WatchPoint[],solid:string):{build:any[];check:any[]} {
   // Keep each nested registry loop comfortably below the carrier size limit.
   // Otherwise splitting a large outer loop duplicates thousands of ordered
