@@ -1,6 +1,6 @@
 import { physicsStore } from '../state/store';
 import { PHYSICS_MODE_ID } from '../constants';
-import type { PreviewDisplayOptions, VirtualPhysicsObject, Vec3, PinZoneObject, RigidBodyConstraintObject } from '../types/physics';
+import type { PreviewDisplayOptions, VirtualPhysicsObject, Vec3, PinZoneObject, RigidBodyConstraintObject, CurveChainEndpoint } from '../types/physics';
 import type { Geometry } from './rigid';
 import { currentGeometry } from './blockbench';
 import { rigidCollisionShapes, animatedCollisionShapes, physicsBoneOwners } from './collision-shapes';
@@ -11,7 +11,7 @@ import { createTerrainMesh } from './terrain';
 import { getEditableDeformableTopology, editableDeformableTopologySignature, evaluateZoneCoveredKeys,
   type EditableDeformableTopology, type EditableDeformablePoint } from './deformable-geometry';
 
-type Entry = { object: Pick<VirtualPhysicsObject,'id'|'enabled'|'visible'|'position'|'rotation'> & {kind:VirtualPhysicsObject['kind']|'collider'}; node: THREE.Object3D; groupUuid?:string; updateCollider?:()=>void };
+type Entry = { object: Pick<VirtualPhysicsObject,'id'|'enabled'|'visible'|'position'|'rotation'> & {kind:VirtualPhysicsObject['kind']|'collider'|'curve_endpoint'}; node: THREE.Object3D; groupUuid?:string; side?:'start'|'end'; updateCollider?:()=>void };
 type Handle = { node: THREE.Object3D; axis: number; rotate: boolean };
 const colors = [0xf06b68, 0x83c868, 0x679de8];
 const radians = Math.PI / 180;
@@ -33,6 +33,18 @@ export function objectQuaternion(rotation: Vec3): THREE.Quaternion {
 export function objectRotation(q: THREE.Quaternion): Vec3 {
   const display = quaternionEuler([q.x, -q.y, -q.z, q.w]);
   return [-display[0], -display[1], display[2]];
+}
+/** Curve endpoints are Bedrock, unlike the existing virtual-object display TRS.
+ * Mirror X with S R S (a proper rotation), never with a negative object scale. */
+export function curveEndpointToDisplay(endpoint: Pick<CurveChainEndpoint,'position'|'rotation'>) {
+  const [x,y,z,w] = modelRotation(endpoint.rotation);
+  return {position:new THREE.Vector3(-endpoint.position[0],endpoint.position[1],endpoint.position[2]),
+    quaternion:new THREE.Quaternion(x,-y,-z,w)};
+}
+export function curveEndpointFromDisplay(node: Pick<THREE.Object3D,'position'|'quaternion'>): Pick<CurveChainEndpoint,'position'|'rotation'> {
+  const q = node.quaternion;
+  return {position:[-node.position.x,node.position.y,node.position.z],
+    rotation:quaternionEuler([q.x,-q.y,-q.z,q.w]) as Vec3};
 }
 export function disposeHelper(node: THREE.Object3D): void {
   node.removeFromParent();
@@ -82,9 +94,13 @@ export class PhysicsViewport {
   private coverage:CoverageLayer[]=[];
   private relations:Relation[]=[];
   private statusText='';
+  private curveLines: Array<{uuid:string;node:THREE.Line;start:Entry;end:Entry;reference:Vec3[]}> = [];
+  private liveCurvePoints = new Map<string,Vec3[]>();
+  private curveDrag: {uuid:string;side:'start'|'end'} | null = null;
 
   setGizmoMode(mode: ViewportGizmoMode): void {
     if (this.gizmoMode === mode) return;
+    this.finishDrag?.(true);
     this.gizmoMode = mode;
     if (this.active) this.refresh();
   }
@@ -102,6 +118,8 @@ export class PhysicsViewport {
     this.clearHover();
     this.clear();
     this.geometry=null;this.topologyCache.clear();
+    this.liveCurvePoints.clear();
+    physicsStore.selectCurveChainEndpoint(null);
     physicsStore.stopPointEdit();
     this.setStatus('');
   }
@@ -126,6 +144,7 @@ export class PhysicsViewport {
     };
   }
   private clear(): void {
+    this.clearHover();
     this.clearPointLayer();
     this.coverage=[];this.relations=[];
     if (this.gizmo) disposeHelper(this.gizmo);
@@ -133,6 +152,8 @@ export class PhysicsViewport {
     this.overlay.clear();
     this.entries.forEach(e => disposeHelper(e.node));
     this.entries = []; this.handles = [];
+    this.curveLines.forEach(c => disposeHelper(c.node));
+    this.curveLines = [];
     if (this.ground) {
       this.ground.removeFromParent(); this.ground.geometry.dispose();
       const material = this.ground.material;
@@ -140,8 +161,25 @@ export class PhysicsViewport {
       this.ground = null;
     }
   }
+  clearCurveHelpers(): void {
+    this.finishDrag?.(true);
+    physicsStore.selectCurveChainEndpoint(null);
+    if (this.gizmo && this.entries.some(e => e.side && e.node === this.gizmo!.parent)) {
+      this.clearHover(); disposeHelper(this.gizmo); this.gizmo = null; this.handles = [];
+    }
+    this.entries.filter(e => e.side).forEach(e => disposeHelper(e.node));
+    this.entries = this.entries.filter(e => !e.side);
+    this.curveLines.forEach(c => disposeHelper(c.node)); this.curveLines = [];
+    this.liveCurvePoints.clear();
+  }
   refresh(): void {
-    if (!this.active || this.finishDrag) return;
+    if (!this.active) return;
+    if (this.finishDrag) {
+      const drag = this.curveDrag, state = physicsStore.state;
+      if (drag && (state.selectedGroupUuid !== drag.uuid || state.selectedCurveEndpoint !== drag.side ||
+        state.selectedVirtualId || !state.document.groups[drag.uuid]?.curveChain.enabled)) this.finishDrag(true);
+      return;
+    }
     this.clear();
     this.geometry=null;
     if (typeof Project === 'undefined' || !Project?.model_3d || !physicsStore.state.supportedFormat) return;
@@ -204,7 +242,8 @@ export class PhysicsViewport {
           get position(){return c.colliderPosition;},set position(value){c.colliderPosition=value;},
           get rotation(){return c.colliderRotation;},set rotation(value){c.colliderRotation=value;}
         };
-        this.entries.push({object,node,groupUuid:uuid,updateCollider});this.addGizmo(node);
+        this.entries.push({object,node,groupUuid:uuid,updateCollider});
+        if (!physicsStore.state.selectedCurveEndpoint) this.addGizmo(node);
       }
     }
     for (const object of doc.virtualObjects) {
@@ -310,9 +349,87 @@ export class PhysicsViewport {
       if(chosen&&object.kind==='pin_zone')this.addZoneCoverage(object,groups);
       if (chosen) this.addGizmo(node);
     }
+    this.addCurveChains(groups);
     this.pointEditChanged();
     this.updateSpatialRelations();
     this.setDisplay(this.display ?? physicsStore.state.preview.display);
+  }
+
+  private addCurveChains(groups: Map<string,Group>): void {
+    if (typeof Modes !== 'undefined' && Modes.id !== PHYSICS_MODE_ID) return;
+    const state = physicsStore.state;
+    for (const cfg of Object.values(state.document.groups)) {
+      const c = cfg.curveChain, selected = !state.selectedVirtualId && state.selectedGroupUuid === cfg.groupUuid;
+      if (!c || !(c.enabled || selected && state.activeObjectSection === 'curve_chain')) continue;
+      const endpoints = (['start','end'] as const).map(side => {
+        const endpoint = c[`${side}Endpoint`], node = new THREE.Object3D();
+        const transform = curveEndpointToDisplay(endpoint);
+        node.position.copy(transform.position); node.quaternion.copy(transform.quaternion);
+        const chosen = selected && state.selectedCurveEndpoint === side;
+        const color = chosen ? 0xffe6a1 : side === 'start' ? 0x73d6c5 : 0xdfa2d5;
+        // X points along the mirrored model normal; Y is the forward tangent.
+        const arrow = new THREE.ArrowHelper(new THREE.Vector3(0,1,0), new THREE.Vector3(), 3, color, .7, .3);
+        // ArrowHelper shares its default geometries globally. Own our copies.
+        arrow.traverse(child => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry = mesh.geometry.clone();
+        });
+        node.add(arrow, line([new THREE.Vector3(-1.5,0,0),new THREE.Vector3()],0xf06b68),
+          line([new THREE.Vector3(),new THREE.Vector3(0,0,1.1)],0x679de8),
+          line([new THREE.Vector3(),new THREE.Vector3(0,(side === 'start' ? 1 : -1)*endpoint.fixedLength,0)],color),
+          ring(chosen ? .55 : .4,1,color));
+        node.traverse(child => {
+          child.renderOrder = 15;
+          const material = (child as THREE.Mesh).material;
+          for (const m of Array.isArray(material) ? material : material ? [material] : []) m.depthTest = false;
+        });
+        (groups.get(endpoint.parentGroupUuid)?.mesh ?? Project.model_3d).add(node);
+        // An independent draft: pointermove must never mutate the document.
+        const entry:Entry = {node,groupUuid:cfg.groupUuid,side,object:{
+          id:`${cfg.groupUuid}:${side}`,kind:'curve_endpoint',enabled:c.enabled,visible:true,
+          position:[...endpoint.position],rotation:[...endpoint.rotation]}};
+        this.entries.push(entry);
+        if (chosen) this.addGizmo(node);
+        return entry;
+      });
+      const reference = c.references[0]?.points ?? [];
+      const points = this.liveCurvePoints.get(cfg.groupUuid) ?? reference;
+      if (points.length) {
+        const node = line(points.map(() => new THREE.Vector3()),0x73bfc7);
+        node.renderOrder = 13; Project.model_3d.add(node);
+        this.curveLines.push({uuid:cfg.groupUuid,node,start:endpoints[0],end:endpoints[1],reference});
+      }
+    }
+    this.updateCurveLines();
+  }
+
+  /** Points are in the solver's start-interface frame, not model/world space. */
+  setCurveChainPoints(points: Map<string,Vec3[]>): void {
+    this.liveCurvePoints = points;
+    this.updateCurveLines();
+  }
+  private updateCurveLines(): void {
+    if (!this.curveLines.length) return;
+    Project.model_3d.updateMatrixWorld(true);
+    for (const c of this.curveLines) {
+      const live = this.liveCurvePoints.get(c.uuid), points = live ?? c.reference;
+      const attribute = c.node.geometry.getAttribute('position') as THREE.BufferAttribute;
+      if (points.length !== attribute.count) continue;
+      points.forEach((p,i) => {
+        const v = new THREE.Vector3(-p[0],p[1],p[2]);
+        if (live) Project.model_3d.worldToLocal(c.start.node.localToWorld(v));
+        // During editing, show the socket and its rigid end span at the draft.
+        if (this.curveDrag?.uuid === c.uuid && (i < 2 || i >= points.length-2)) {
+          const side = i < 2 ? 'start' : 'end', entry = side === 'start' ? c.start : c.end;
+          const fixed = physicsStore.state.document.groups[c.uuid].curveChain[`${side}Endpoint`].fixedLength;
+          const y = i === 1 ? fixed : i === points.length-2 ? -fixed : 0;
+          v.copy(Project.model_3d.worldToLocal(entry.node.localToWorld(new THREE.Vector3(0,y,0))));
+        }
+        attribute.setXYZ(i,v.x,v.y,v.z);
+      });
+      attribute.needsUpdate = true;
+      c.node.geometry.computeBoundingSphere();
+    }
   }
 
   private editableTopology(uuid:string):EditableDeformableTopology {
@@ -574,6 +691,7 @@ export class PhysicsViewport {
 
   /** Reuses buffers during gizmo drags and simulation frames; never exports/rebuilds topology. */
   updateSpatialRelations():void {
+    this.updateCurveLines();
     if(!this.coverage.length&&!this.relations.length)return;
     Project.model_3d.updateMatrixWorld(true);
     for(const relation of this.relations){
@@ -614,6 +732,10 @@ export class PhysicsViewport {
       } else {
         const dir = new THREE.Vector3().setComponent(axis, 1);
         const arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(), 6, colors[axis], 1.3, .55);
+        arrow.traverse(child => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.geometry?.clone) mesh.geometry = mesh.geometry.clone();
+        });
         root.add(arrow);
         this.handles.push({ node: arrow, axis, rotate: false });
       }
@@ -675,7 +797,7 @@ export class PhysicsViewport {
       p.node.visible = display.showColliders && Boolean(group?.rigidBody.enabled || group?.collision.enabled);
     }
     for (const { object, node } of this.entries) node.visible = object.visible &&
-      (object.kind==='collider'?display.showColliders:object.kind === 'constraint' ? display.showConstraints : object.kind === 'force_field' ? display.showForceFields : display.showPinZones);
+      (object.kind==='curve_endpoint'?true:object.kind==='collider'?display.showColliders:object.kind === 'constraint' ? display.showConstraints : object.kind === 'force_field' ? display.showForceFields : display.showPinZones);
   }
   private ray(preview: Preview, event: MouseEvent): THREE.Raycaster {
     const rect = preview.canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
@@ -712,6 +834,17 @@ export class PhysicsViewport {
     const preview = main_preview, ray = this.ray(preview, event);
     Project.model_3d.updateMatrixWorld(true);
     const rect = preview.canvas.getBoundingClientRect();
+    const endpoint = this.entries.filter(e => e.side && e.node.visible).map(e => {
+      const p = e.node.getWorldPosition(new THREE.Vector3()).project(preview.camera);
+      const distance = Math.hypot((p.x+1)*rect.width/2+rect.left-event.clientX,(1-p.y)*rect.height/2+rect.top-event.clientY);
+      return {e, hit:ray.intersectObject(e.node,true)[0], distance: p.z >= -1 && p.z <= 1 ? distance : Infinity};
+    }).filter(h => h.hit || h.distance < 12).sort((a,b) => a.distance-b.distance)[0]?.e;
+    if (endpoint) {
+      physicsStore.selectGroupByUuid(endpoint.groupUuid!);
+      physicsStore.selectCurveChainEndpoint(endpoint.side!);
+      event.preventDefault(); event.stopPropagation();
+      return;
+    }
     let selected: Entry | undefined, distance = 12;
     for (const entry of this.entries.filter(e => e.node.visible&&!e.groupUuid)) {
       const p = entry.node.getWorldPosition(new THREE.Vector3()).project(preview.camera);
@@ -749,7 +882,9 @@ export class PhysicsViewport {
     // Point clicks are routed by click(); never begin a V/R drag while editing points.
     if(physicsStore.state.pointEdit.active)return false;
     const preview = main_preview, entry = this.entries.find(e => e.node.visible&&(e.groupUuid
-      ?!physicsStore.state.selectedVirtualId&&e.groupUuid===physicsStore.state.selectedGroupUuid:e.object.id===physicsStore.state.selectedVirtualId));
+      ?!physicsStore.state.selectedVirtualId&&e.groupUuid===physicsStore.state.selectedGroupUuid&&
+        (e.side ? e.side === physicsStore.state.selectedCurveEndpoint : !physicsStore.state.selectedCurveEndpoint)
+      :e.object.id===physicsStore.state.selectedVirtualId));
     if (!entry) return false;
     Project.model_3d.updateMatrixWorld(true);
     const hit = this.handles.map(h => ({ h, hit: this.ray(preview, event).intersectObject(h.node, true)[0] }))
@@ -771,6 +906,7 @@ export class PhysicsViewport {
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
     const start = this.ray(preview, event).ray.intersectPlane(plane, new THREE.Vector3());
     if (!start) return false;
+    if (entry.side) this.curveDrag = {uuid:entry.groupUuid!,side:entry.side};
     const parentInverse = node.parent!.matrixWorld.clone().invert(), initialQ = node.quaternion.clone();
     const controlsEnabled = preview.controls.enabled;
     preview.controls.enabled = false;
@@ -787,7 +923,7 @@ export class PhysicsViewport {
         const snapDeg = e.shiftKey && e.ctrlKey ? 0.25 : e.ctrlKey ? 1 : e.shiftKey ? 15 : 0;
         if (snapDeg > 0) deg = Math.round(deg / snapDeg) * snapDeg;
         node.quaternion.copy(initialQ).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3().setComponent(handle.axis, 1), deg * radians));
-        object.rotation = objectRotation(node.quaternion);
+        object.rotation = entry.side ? curveEndpointFromDisplay(node).rotation : objectRotation(node.quaternion);
         if (typeof Blockbench !== 'undefined' && typeof Blockbench.setStatusBarText === 'function') {
           Blockbench.setStatusBarText(`旋转 ${axisLabel}: ${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`);
         }
@@ -796,7 +932,7 @@ export class PhysicsViewport {
         const gridStep = typeof canvasGridSize === 'function' ? canvasGridSize(e.shiftKey, e.ctrlKey) : (e.shiftKey ? 0.25 : 1);
         if (gridStep > 0) delta = Math.round(delta / gridStep) * gridStep;
         node.position.copy(origin).addScaledVector(axis, delta).applyMatrix4(parentInverse);
-        object.position = node.position.toArray() as Vec3;
+        object.position = entry.side ? curveEndpointFromDisplay(node).position : node.position.toArray() as Vec3;
         if (typeof Blockbench !== 'undefined' && typeof Blockbench.setStatusBarText === 'function') {
           Blockbench.setStatusBarText(`移动 ${axisLabel}: ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`);
         }
@@ -811,11 +947,21 @@ export class PhysicsViewport {
     const blur = () => finish(true);
     const finish = (cancel = false) => {
       document.removeEventListener('pointermove', move, true); document.removeEventListener('pointerup', up, true);
+      document.removeEventListener('pointercancel', blur, true);
       document.removeEventListener('keydown', key, true); window.removeEventListener('blur', blur);
-      preview.controls.enabled = controlsEnabled; this.finishDrag = null;
+      preview.controls.enabled = controlsEnabled; this.finishDrag = null; this.curveDrag = null;
       if (typeof Blockbench !== 'undefined' && typeof Blockbench.setStatusBarText === 'function') Blockbench.setStatusBarText();
       if (cancel || Project !== project) { object.position = startPosition; object.rotation = startRotation; }
-      else physicsStore.notifyDocumentChanged();
+      else if (entry.side) {
+        if (moved && (object.position.some((n,i) => Math.abs(n-startPosition[i])>1e-8) ||
+          object.rotation.some((n,i) => Math.abs(n-startRotation[i])>1e-8))) {
+          try {
+            physicsStore.updateCurveChainEndpoint(entry.groupUuid!,entry.side,{position:object.position,rotation:object.rotation});
+          } catch (e) {
+            Blockbench.showQuickMessage(e instanceof Error ? e.message : String(e),4000);
+          }
+        }
+      } else physicsStore.notifyDocumentChanged();
       if (moved && !cancel) {
         this.suppressClick = true;
         setTimeout(() => { this.suppressClick = false; }, 0);
@@ -824,8 +970,10 @@ export class PhysicsViewport {
     };
     this.finishDrag = finish;
     document.addEventListener('pointermove', move, true); document.addEventListener('pointerup', up, true);
+    document.addEventListener('pointercancel', blur, true);
     document.addEventListener('keydown', key, true); window.addEventListener('blur', blur);
     event.preventDefault();
     return true;
   }
+  cancelDrag(): void { this.finishDrag?.(true); }
 }

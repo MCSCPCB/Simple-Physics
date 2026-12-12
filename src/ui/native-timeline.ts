@@ -32,9 +32,15 @@ export function pauseNativeTimeline(): void {
   }
 }
 
+function hasReadyCurveChain(): boolean {
+  return Object.values(physicsStore.state.document.groups).some(g =>
+    g.curveChain?.enabled && g.curveChain.references.length > 0 &&
+      g.curveChain.segmentGroupUuids.length >= 4 && g.curveChain.segmentGroupUuids.length <= 64);
+}
+
 export function hasActivePhysicsSimulation(): boolean {
   const groups = Object.values(physicsStore.state.document.groups);
-  return groups.some(g => g.rigidBody.enabled || g.cloth.enabled || g.softBody.enabled);
+  return groups.some(g => g.rigidBody.enabled || g.cloth.enabled || g.softBody.enabled) || hasReadyCurveChain();
 }
 
 export function syncPlayButtonIcon(playback?: PreviewPlaybackState): void {
@@ -451,7 +457,14 @@ export function attachNativeTimeline(): () => void {
 
   const displayed = Blockbench.on('display_animation_frame', () => {
     if (internal) return;
-    if (physicsStore.state.preview.playback === 'stopped') return;
+    if (physicsStore.state.preview.playback === 'stopped') {
+      // A complete quasi-static chain can follow a stopped playhead immediately;
+      // an unrecorded chain must leave native authoring completely untouched.
+      if (!simActive() || !hasReadyCurveChain()) return;
+      physicsStore.state.preview.syncWithAnimation = true;
+      pauseNativeTimeline();
+      physicsStore.setPlayback('paused');
+    }
     if (physics() || physicsStore.state.preview.windowOpen) {
       const ok = withNativeTimeline(() => physicsStore.seekPreview(Timeline.time));
       if (!ok && scrub) scrub.resume = false;

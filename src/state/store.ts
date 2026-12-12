@@ -1,9 +1,13 @@
 import { isSupportedProject } from '../constants';
-import { pauseNativeTimeline, syncPlayButtonIcon } from '../ui/native-timeline';
+import { pauseNativeTimeline, syncPlayButtonIcon, withNativeTimeline } from '../ui/native-timeline';
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { clone, normalizeDocument, type BoneBinding } from './document';
 import { SimulationClock } from './clock';
 import { currentGeometry } from '../runtime/blockbench';
+import { calibrateCurveChain, recordCurveChainPose } from '../runtime/curve-chain';
+import { capturePose } from '../runtime/ragdoll/preview/transforms.js';
+import type { CurveChainConfig, CurveChainEndpoint } from '../types/physics';
+import type { Geometry } from '../runtime/rigid';
 import { getEditableDeformableTopology, hasEnabledPhysics, referencedPhysicsGroups, type EditableDeformableTopology } from '../runtime/deformable-geometry';
 import { isBakedGroup, disposeBakedGeometryProperties } from '../runtime/baked-geometry';
 import {
@@ -70,6 +74,7 @@ export interface GroupSummary {
 }
 
 export interface PhysicsUIState {
+  selectedCurveEndpoint: 'start' | 'end' | null;
   /** 当前项目是否为支持的新基岩版实体格式 */
   supportedFormat: boolean;
   /** 当前激活的右侧主面板分区 */
@@ -159,6 +164,7 @@ export class PhysicsStore {
 
   constructor() {
     const initialState: PhysicsUIState = {
+      selectedCurveEndpoint: null,
       supportedFormat: false,
       activeInspectorTab: 'object',
       selectedGroupUuid: '',
@@ -191,6 +197,7 @@ export class PhysicsStore {
     this.state.supportedFormat = isSupportedProject();
     const key = this.getCurrentProjectKey();
     if (key !== this.selectedProject) {
+      this.state.selectedCurveEndpoint=null;
       this.stopPointEdit();
       this.resetPreview();
       this.selectedProject = key;
@@ -238,6 +245,8 @@ export class PhysicsStore {
   }
 
   public refreshGroupsAndSelection(): void {
+    const previousSelection=this.state.selectedGroupUuid;
+    const previousEndpoint=this.state.selectedCurveEndpoint;
     this.state.supportedFormat = isSupportedProject();
     const all: Group[] = typeof Group !== 'undefined' && Array.isArray(Group.all) ? Group.all : [];
     const groups = all.filter(g => !isBakedGroup(g));
@@ -273,12 +282,14 @@ export class PhysicsStore {
       this.state.selectedGroupUuid = groups[0].uuid;
     }
 
+    if(previousSelection!==this.state.selectedGroupUuid||!this.state.document.groups[this.state.selectedGroupUuid]?.curveChain?.enabled)
+      this.state.selectedCurveEndpoint=null;
     const docGroups = this.state.document.groups;
     let restoredCopies = false;
     for (const group of groups) {
       const copied = (group as Group & { simple_physics?: GroupPhysicsData }).simple_physics;
       if (!docGroups[group.uuid] && copied?.rigidBody) {
-        const cfg = clone(copied);
+        const cfg = normalizeDocument({groups:{[group.uuid]:copied}}).groups[group.uuid];
         cfg.groupUuid = group.uuid;
         if (typeof Vue !== 'undefined' && Vue.set) Vue.set(docGroups, group.uuid, cfg);
         else docGroups[group.uuid] = cfg;
@@ -293,6 +304,7 @@ export class PhysicsStore {
       if (cfg?.cloth.enabled) badges.push('cloth');
       if (cfg?.softBody.enabled) badges.push('soft_body');
       if (cfg?.collision.enabled) badges.push('collision');
+      if (cfg?.curveChain?.enabled) badges.push('curve_chain');
       const parentObj = g.parent;
       const parentName = parentObj instanceof Group ? parentObj.name : '根目录';
       return {
@@ -306,11 +318,13 @@ export class PhysicsStore {
     });
 
     this.state.revision += 1;
+    if(previousEndpoint&&!this.state.selectedCurveEndpoint)getPhysicsPreviewHook().onSelectionChange?.();
   }
 
   public selectGroupByUuid(uuid: string): void {
     if (Group.all.some(g => g.uuid === uuid && isBakedGroup(g))) return;
     this.state.selectedGroupUuid = uuid;
+    this.state.selectedCurveEndpoint=null;
     this.state.selectedVirtualId = '';
     this.state.activeInspectorTab = 'object';
     const target = Group.all.find(g => g.uuid === uuid);
@@ -349,12 +363,20 @@ export class PhysicsStore {
   public getInheritedOwnerInfo(groupUuid: string): {
     ownerUuid: string;
     ownerName: string;
-    component: 'rigid_body' | 'cloth' | 'soft_body' | 'collision';
+    component: GroupPhysicsComponentType;
     componentLabel: string;
   } | null {
     if (!groupUuid) return null;
+    const chainOwner = Object.values(this.state.document.groups).find(g =>
+      g.groupUuid !== groupUuid && g.curveChain?.enabled && g.curveChain.segmentGroupUuids.includes(groupUuid));
+    if (chainOwner) {
+      return { ownerUuid: chainOwner.groupUuid,
+        ownerName: this.state.groupsList.find(g => g.uuid === chainOwner.groupUuid)?.name
+          || (typeof Group !== 'undefined' ? Group.all.find(g => g.uuid === chainOwner.groupUuid)?.name : '') || '未命名分组',
+        component: 'curve_chain', componentLabel: '曲线链' };
+    }
     const own = this.state.document.groups[groupUuid];
-    if (own && (own.rigidBody.enabled || own.cloth.enabled || own.softBody.enabled || own.collision.enabled)) {
+    if (own && (own.curveChain?.enabled || own.rigidBody.enabled || own.cloth.enabled || own.softBody.enabled || own.collision.enabled)) {
       return null;
     }
     const groups: Group[] = typeof Group !== 'undefined' && Array.isArray(Group.all) ? Group.all : [];
@@ -385,6 +407,7 @@ export class PhysicsStore {
   }
 
   public toggleGroupComponent(groupUuid: string, component: GroupPhysicsComponentType): boolean {
+    if(component==='curve_chain')return this.setCurveChainEnabled(groupUuid,!this.ensureGroupConfig(groupUuid).curveChain.enabled);
     const cfg = this.ensureGroupConfig(groupUuid);
     let next = false;
     switch (component) {
@@ -409,6 +432,8 @@ export class PhysicsStore {
       this.state.activeObjectSection = component;
       // Only one component may own a bone transform.
       if (component !== 'collision') {
+        for(const other of Object.values(this.state.document.groups))if(other.groupUuid===groupUuid||other.curveChain.segmentGroupUuids.includes(groupUuid))
+          other.curveChain.enabled=false;
         cfg.rigidBody.enabled = component === 'rigid_body';
         cfg.cloth.enabled = component === 'cloth';
         cfg.softBody.enabled = component === 'soft_body';
@@ -417,6 +442,141 @@ export class PhysicsStore {
     this.notifyDocumentChanged();
     this.refreshGroupsAndSelection();
     return next;
+  }
+
+  /** Transient endpoint selection: no document mutation and no Undo entry. */
+  public selectCurveChainEndpoint(endpoint:'start'|'end'|null):void {
+    this.state.selectedCurveEndpoint=endpoint;
+    if(endpoint){
+      this.state.selectedVirtualId='';
+      this.state.activeObjectSection='curve_chain';
+      this.stopPointEdit();
+    }
+    this.state.revision++;
+    getPhysicsPreviewHook().onSelectionChange?.();
+  }
+
+  private editCurveChain(groupUuid:string,edit:(c:CurveChainConfig,document:PhysicsProjectDocument)=>void):void {
+    this.ensureGroupConfig(groupUuid);
+    const next=clone(this.state.document);
+    edit(next.groups[groupUuid].curveChain,next);
+    const normalized=normalizeDocument(next); // Validate before committing any state.
+    this.state.document=normalized;this.projectDocs.set(this.getCurrentProjectKey(),normalized);
+    this.notifyDocumentChanged();this.refreshGroupsAndSelection();
+  }
+
+  public setCurveChainEnabled(groupUuid:string,enabled:boolean):boolean {
+    this.editCurveChain(groupUuid,(c,document)=>{
+      c.enabled=enabled;
+      if(enabled){
+        const targets=new Set([groupUuid,...c.segmentGroupUuids]);
+        for(const group of Object.values(document.groups)){
+          if(targets.has(group.groupUuid)){group.rigidBody.enabled=false;group.cloth.enabled=false;group.softBody.enabled=false;}
+          if(group.groupUuid!==groupUuid&&group.curveChain.segmentGroupUuids.some(id=>targets.has(id)))group.curveChain.enabled=false;
+        }
+      }
+    });
+    if(enabled)this.state.activeObjectSection='curve_chain';
+    else this.state.selectedCurveEndpoint=null;
+    return enabled;
+  }
+
+  /** Existing bones only. Flat order is the explicit outliner order, never a
+   * nearest-neighbour guess; ambiguous branching is rejected. */
+  public extractCurveChainSegments(groupUuid=this.state.selectedGroupUuid,apply=true):Pick<CurveChainConfig,'mode'|'segmentGroupUuids'> {
+    const root=Group.all.find(g=>g.uuid===groupUuid&&!isBakedGroup(g));
+    if(!root)throw new Error('请选择现有骨骼分组');
+    const children=(g:Group)=>g.children.filter((c):c is Group=>c instanceof Group&&!isBakedGroup(c));
+    let result:Pick<CurveChainConfig,'mode'|'segmentGroupUuids'>;
+    const direct=children(root);
+    if(direct.length>1){
+      if(direct.some(g=>children(g).length))throw new Error('曲线链包含分支；请显式指定有序段列表');
+      result={mode:'segments',segmentGroupUuids:direct.map(g=>g.uuid)};
+    }else{
+      const ids:string[]=[],seen=new Set<string>();
+      let current:Group|undefined=root;
+      if(!root.children.some(c=>c instanceof Cube)&&direct.length===1)current=direct[0];
+      while(current){
+        if(seen.has(current.uuid))throw new Error('曲线链骨骼层级循环');
+        seen.add(current.uuid);ids.push(current.uuid);
+        const next=children(current);
+        if(next.length>1)throw new Error('曲线链包含分支；请显式指定有序段列表');
+        current=next[0];
+      }
+      result={mode:'chain',segmentGroupUuids:ids};
+    }
+    if(result.segmentGroupUuids.length<4)throw new Error('曲线链至少需要四个已分段骨骼');
+    if(apply)this.editCurveChain(groupUuid,c=>{
+      if(JSON.stringify(c.segmentGroupUuids)!==JSON.stringify(result.segmentGroupUuids))c.references=[];
+      Object.assign(c,result);
+    });
+    return result;
+  }
+
+  public updateCurveChainConfig(groupUuid:string,patch:Partial<Omit<CurveChainConfig,'references'|'enabled'>>):void {
+    this.editCurveChain(groupUuid,c=>{
+      if(patch.segmentGroupUuids&&JSON.stringify(patch.segmentGroupUuids)!==JSON.stringify(c.segmentGroupUuids))c.references=[];
+      for(const side of ['start','end'] as const)if(patch[`${side}Endpoint`]&&
+        patch[`${side}Endpoint`]!.parentGroupUuid!==c[`${side}Endpoint`].parentGroupUuid)c.references=[];
+      Object.assign(c,clone(patch));
+      Object.assign(c,calibrateCurveChain(c).config);
+    });
+  }
+
+  /** One validated Undo transaction, suitable for a committed V/R gizmo drag. */
+  public updateCurveChainEndpoint(groupUuid:string,side:'start'|'end',patch:Partial<CurveChainEndpoint>):void {
+    this.editCurveChain(groupUuid,c=>{
+      const e=c[`${side}Endpoint`];
+      if(patch.parentGroupUuid!==undefined&&patch.parentGroupUuid!==e.parentGroupUuid)c.references=[];
+      Object.assign(e,clone(patch));
+      // Explicit editing must not be overwritten by a subsequent joint average.
+      c.calibrationMode='explicit';
+      Object.assign(c,calibrateCurveChain(c).config);
+    });
+  }
+
+  public recordCurveChainReference(groupUuid=this.state.selectedGroupUuid,options:{
+    id?:string;name?:string;recordedTime?:number;poses?:Record<string,any>;geometry?:Geometry;bindings?:BoneBinding[]
+  }={}) {
+    const current=this.ensureGroupConfig(groupUuid).curveChain;
+    if(current.references.length>=2)throw new Error('首版最多录制两个参考姿态，请先删除一个参考');
+    const recordedTime=options.recordedTime??(typeof Timeline!=='undefined'?Timeline.time:0);
+    if(!options.poses&&this.state.preview.playback!=='stopped'){
+      // Never accidentally record the solver's own output as a new reference.
+      this.resetPreview();
+      if(typeof Timeline!=='undefined')withNativeTimeline(()=>{
+        Timeline.setTime(recordedTime);
+        if(typeof Animator!=='undefined'&&Animator.selected)Animator.preview();
+      });
+    }
+    const geometry=options.geometry??currentGeometry(),bindings=options.bindings??this.getBoneBindings();
+    const poses=options.poses??capturePose(Group.all.filter(g=>!isBakedGroup(g)),Project.model_3d,THREE);
+    const reference=recordCurveChainPose(current,geometry,bindings,poses,{
+      id:options.id??`curve_${Date.now()}_${current.references.length}`,
+      name:options.name??`参考姿态 ${current.references.length+1}`,
+      recordedTime
+    });
+    const calibrated=calibrateCurveChain({...clone(current),references:[...clone(current.references),reference]});
+    this.editCurveChain(groupUuid,c=>Object.assign(c,calibrated.config));
+    return {reference:clone(calibrated.config.references[calibrated.config.references.length-1]),warnings:calibrated.warnings,errors:calibrated.errors};
+  }
+
+  public deleteCurveChainReference(groupUuid:string,referenceId:string) {
+    let warnings:string[]=[];
+    this.editCurveChain(groupUuid,c=>{
+      c.references=c.references.filter(r=>r.id!==referenceId);
+      const result=calibrateCurveChain(c);Object.assign(c,result.config);warnings=result.warnings;
+    });
+    return {warnings};
+  }
+
+  public renameCurveChainReference(groupUuid:string,referenceId:string,name:string):void {
+    this.editCurveChain(groupUuid,c=>{
+      const reference=c.references.find(r=>r.id===referenceId);
+      if(!reference)throw new Error('曲线链参考姿态不存在');
+      if(!name.trim())throw new Error('参考姿态名称不能为空');
+      reference.name=name.trim();
+    });
   }
 
   public applyPreset(groupUuid: string, component: GroupPhysicsComponentType, presetId: string): void {
@@ -710,6 +870,7 @@ export class PhysicsStore {
   }
 
   public selectVirtualObject(id: string): void {
+    this.state.selectedCurveEndpoint=null;
     this.state.selectedVirtualId = id;
     this.state.activeInspectorTab = id ? 'virtual' : 'object';
     this.state.revision++;
@@ -926,6 +1087,7 @@ export class PhysicsStore {
   }
 
   public getStats(): {
+    curveChains: number;
     rigidBodies: number;
     cloths: number;
     softBodies: number;
@@ -937,6 +1099,7 @@ export class PhysicsStore {
     const groups = Object.values(this.state.document.groups);
     const vobjs = this.state.document.virtualObjects;
     return {
+      curveChains: groups.filter(g => g.curveChain?.enabled).length,
       rigidBodies: groups.filter(g => g.rigidBody.enabled).length,
       cloths: groups.filter(g => g.cloth.enabled).length,
       softBodies: groups.filter(g => g.softBody.enabled).length,

@@ -4,6 +4,16 @@ import { prepareBakedGeometry } from '../runtime/baked-geometry';
 import { formDialog, changeDocument } from './authoring-tools';
 import type { BakedAnimation, BakeOptions } from '../runtime/bake';
 
+export function showBakeWarnings(result:BakedAnimation):void {
+  const warnings = [...new Set((result.diagnostics ?? []).flatMap(d => [
+    ...d.warnings, ...(d.unreachable ? ['曲线链接口不可达'] : []),
+    ...(d.extremeFlip ? ['曲线链方向翻转'] : []),
+    ...(d.degenerateReferences ? ['曲线链参考退化'] : []),
+    ...(d.unsupportedScale ? ['曲线链不支持当前缩放'] : [])
+  ]))];
+  if (warnings.length) Blockbench.showQuickMessage(`烘焙完成 · ${warnings.length} 项警告：${warnings.slice(0, 2).join('；')}`, 6000);
+}
+
 /** Only native Keyframes use editor axes; baked data and pack exports remain Bedrock. */
 function nativeDataPoint(channel:string,values:number[]){
   const [x,y,z]=values;
@@ -46,6 +56,7 @@ export function writeToCurrentAnimation(result:BakedAnimation,fps:number){
   } catch(error) { Undo.cancelEdit(true); throw error; }
   animation.select();
   Blockbench.showQuickMessage(`已写入动画：${animation.name}`,3500);
+  showBakeWarnings(result);
 }
 
 export function addAnimation(result:BakedAnimation,name:string,fps:number){
@@ -75,6 +86,7 @@ export function addAnimation(result:BakedAnimation,name:string,fps:number){
   } catch(error) { Undo.cancelEdit(true); throw error; }
   animation.select();
   Blockbench.showQuickMessage(`已新增动画：${animation.name}`,3500);
+  showBakeWarnings(result);
 }
 function bakeFields(currentPose:boolean):Record<string,any>{
   return {

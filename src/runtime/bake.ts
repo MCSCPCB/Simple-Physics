@@ -3,6 +3,7 @@ export interface BoneSample {bone:string;position:number[];rotation:number[];sca
 export interface BakeSample {time:number;bones:BoneSample[]}
 export interface BakeOptions {duration:number;fps:number;positionError:number;rotationError:number;scaleError:number;loop:boolean}
 export interface BakedAnimation {
+  diagnostics?:import('../types/physics').CurveChainDiagnostics[];
   geometry:Geometry;animation:any;samples:number;keyframes:number;
   /** Kept in memory so fragment exports can omit source animation and geometry. */
   sourceGeometry?:Geometry;

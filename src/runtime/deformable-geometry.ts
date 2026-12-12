@@ -11,7 +11,7 @@ import { validateColliderBudget } from './surface-collision';
 import { attachmentOrder, bindToTets, type Attachment } from './deformable-attachments';
 
 export const hasEnabledPhysics = (group: GroupPhysicsData): boolean =>
-  group.rigidBody.enabled || group.cloth.enabled || group.softBody.enabled || group.collision.enabled;
+  group.rigidBody.enabled || group.cloth.enabled || group.softBody.enabled || group.collision.enabled || !!group.curveChain?.enabled;
 
 /** References keep even disabled configurations meaningful (and missing targets actionable). */
 export function referencedPhysicsGroups(document: PhysicsProjectDocument): Set<string> {
@@ -23,6 +23,8 @@ export function referencedPhysicsGroups(document: PhysicsProjectDocument): Set<s
     if (object.kind === 'pin_zone') add(object.followGroupUuid);
   }
   for (const group of Object.values(document.groups)) {
+    group.curveChain?.segmentGroupUuids.forEach(add);
+    if(group.curveChain){add(group.curveChain.startEndpoint.parentGroupUuid);add(group.curveChain.endEndpoint.parentGroupUuid);}
     add(group.cloth.edgePins.targetGroupUuid);
     group.interactions.excludeGroups.forEach(add);
   }
@@ -39,6 +41,7 @@ export type Tile = { ids: number[]; width: number; height: number; pivot: Vec3; 
 export type Collider = { bone: string; center: Vec3; half: Vec3; rotation: Vec3; friction: number; damping: number; kind?: string;
   groupUuid?: string; sourceGroupUuid?: string; collections?: number[] };
 export interface DeformableScene {
+  curveChains?: import('./curve-chain').CurveChainScene;
   kind: 'deformable';
   document: PhysicsProjectDocument; sourceGeometry: Geometry; geometry: Geometry;
   bindings: BoneBinding[]; points: Point[]; links: Link[]; tets: Tet[]; tiles: Tile[];

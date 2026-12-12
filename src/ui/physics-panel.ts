@@ -1,13 +1,15 @@
 import { PHYSICS_MODE_ID, PLUGIN_ID, isSupportedProject } from '../constants';
 import {
   CLOTH_PRESETS,
+  CURVE_CHAIN_PRESETS,
   COLLISION_PRESETS,
   COLLISION_SHAPE_LABELS,
   RIGID_BODY_PRESETS,
   SOFT_BODY_PRESETS
 } from '../presets/physics-presets';
 import { physicsStore } from '../state/store';
-import type { GroupPhysicsComponentType } from '../types/physics';
+import type { CurveChainConfig, CurveChainEndpoint, CurveChainReference, GroupPhysicsComponentType, Vec3 } from '../types/physics';
+import { getPhysicsPreviewHook } from '../hooks/preview';
 import { defineVueComponent } from './vue-component';
 import { runAuthoringTool, weightLabels } from './authoring-tools';
 import { openBakeDialog, applyReferenceShape } from './bake-actions';
@@ -20,6 +22,7 @@ const COMPONENT_TABS: Array<{
   { key: 'rigid_body', label: '刚体', icon: 'sports_baseball' },
   { key: 'cloth', label: '布料', icon: 'flag' },
   { key: 'soft_body', label: '软体', icon: 'blur_circular' },
+  { key: 'curve_chain', label: '曲线链', icon: 'gesture' },
   { key: 'collision', label: '碰撞', icon: 'shield' }
 ];
 
@@ -204,6 +207,103 @@ const PANEL_TEMPLATE = /* html */ `
         <span>{{ tab.label }}</span>
       </div>
     </div>
+
+    <template v-if="ui.activeObjectSection === 'curve_chain'">
+      <div class="sp_bar">
+        <label>启用曲线链</label>
+        <div class="sp_field sp_curve_enable">
+          <input type="checkbox" :checked="curveChain.enabled" @change="enableCurve($event.target.checked)" />
+          <select v-if="curveChain.enabled" class="bb_select_native" :value="curvePreset" @change="applyCurvePreset($event.target.value)">
+            <option value="" disabled>预设</option>
+            <option v-for="p in curvePresets" :key="p.id" :value="p.id" :title="p.description">{{ p.label }}</option>
+          </select>
+        </div>
+      </div>
+      <template v-if="curveChain.enabled">
+        <div v-if="curveWarning" class="sp_warn_bar" :title="curveWarning"><i class="material-icons">warning</i><span>{{ curveWarning }}</span></div>
+        <div class="sp_bar">
+          <label>目标骨骼段</label>
+          <div class="sp_field sp_curve_segments">
+            <span>{{ curveChain.mode === 'chain' ? '父子链' : '同级段' }} · {{ curveChain.segmentGroupUuids.length }} 段</span>
+            <small v-if="curveChain.segmentGroupUuids.length < 4 || curveChain.segmentGroupUuids.length > 64">需 4–64 段</small>
+            <button @click="extractCurve">自动提取</button>
+          </div>
+        </div>
+        <div class="sp_action_row">
+          <button v-for="side in curveSides" :key="side.key" :class="{selected: ui.selectedCurveEndpoint === side.key}"
+            @click="selectCurveEndpoint(side.key)">编辑{{ side.label }}</button>
+        </div>
+        <template v-for="side in curveSides">
+          <div class="sp_bar" :key="side.key + 'parent'">
+            <label>{{ side.label }}父骨骼</label><div class="sp_field">
+              <select class="bb_select_native" :value="curveChain[side.key + 'Endpoint'].parentGroupUuid"
+                @change="editCurveEndpoint(side.key, {parentGroupUuid: $event.target.value})">
+                <option value="">选择骨骼</option>
+                <option v-for="g in curveParents(side.key)" :key="g.uuid" :value="g.uuid">{{ g.name }}</option>
+              </select>
+            </div>
+          </div>
+          <div class="sp_bar" :key="side.key + 'length'" title="端部沿切线保持刚直的长度（模型单位）">
+            <label>{{ side.label }}固定长</label><div class="sp_field">
+              <input class="dark_bordered" type="number" min="0" step="0.1" :value="curveChain[side.key + 'Endpoint'].fixedLength"
+                @change="editCurveEndpoint(side.key, {fixedLength: Number($event.target.value)})" />
+            </div>
+          </div>
+        </template>
+        <div class="sp_section">
+          <div class="sp_section_head" @click="fold.curveTransform = !fold.curveTransform">
+            <i class="material-icons">{{ fold.curveTransform ? 'expand_more' : 'chevron_right' }}</i><span>接口变换</span>
+          </div>
+          <template v-if="fold.curveTransform">
+            <template v-for="side in curveSides">
+              <div class="sp_bar" v-for="field in curveTransforms" :key="side.key + field.key">
+                <label>{{ side.label }}{{ field.label }}</label><div class="sp_field sp_vec3">
+                  <div class="sp_vec3_item" v-for="(axis, i) in ['x','y','z']" :key="axis">
+                    <span class="sp_vec3_axis" :class="axis">{{ axis.toUpperCase() }}</span>
+                    <input type="number" :step="field.key === 'rotation' ? 5 : 0.1" :value="curveChain[side.key + 'Endpoint'][field.key][i]"
+                      @change="editCurveVector(side.key, field.key, i, Number($event.target.value))" />
+                  </div>
+                </div>
+              </div>
+            </template>
+            <div class="sp_bar"><label>校准模式</label><div class="sp_field">
+              <select class="bb_select_native" :value="curveChain.calibrationMode" @change="editCurve({calibrationMode: $event.target.value})">
+                <option value="joint">联合校准</option><option value="explicit">手动指定</option>
+              </select>
+            </div></div>
+          </template>
+        </div>
+        <div class="sp_action_row">
+          <button :disabled="curveChain.references.length >= 2" title="最多录制 2 个参考姿态" @click="recordCurve">录制参考姿态</button>
+        </div>
+        <div class="sp_curve_reference" v-for="ref in curveChain.references" :key="ref.id">
+          <span class="sp_curve_reference_name" :title="ref.name">{{ ref.name }}</span><small>{{ ref.recordedTime.toFixed(2) }}s</small>
+          <small v-if="curveError(ref)" class="sp_curve_error" :title="curveError(ref)">{{ curveError(ref) }}</small>
+          <button class="sp_inline_btn" title="重命名参考姿态" @click="renameCurve(ref)"><i class="material-icons">edit</i></button>
+          <button class="sp_inline_btn" title="删除参考姿态" @click="deleteCurve(ref.id)"><i class="material-icons">delete</i></button>
+        </div>
+        <div class="sp_bar" title="越高越贴近参考曲线造型，越低越顺应端点拉直">
+          <label>形状保持</label><div class="sp_field sp_range_row">
+            <input type="range" min="0" max="1" step="0.01" :value="curveChain.shapeRetention" @change="editCurve({shapeRetention: Number($event.target.value)})" />
+            <input class="dark_bordered" type="number" min="0" max="1" step="0.01" :value="curveChain.shapeRetention" @change="editCurve({shapeRetention: Number($event.target.value)})" />
+          </div>
+        </div>
+        <div class="sp_bar" v-for="field in curveNumbers" :key="field.key" :title="field.hint">
+          <label>{{ field.label }}</label><div class="sp_field">
+            <input class="dark_bordered" type="number" :min="field.min" :max="field.max" :step="field.step"
+              :value="curveChain[field.key]" @change="editCurveNumber(field.key, Number($event.target.value))" />
+          </div>
+        </div>
+        <div class="sp_bar"><label>解算品质</label><div class="sp_field">
+          <select class="bb_select_native" :value="curveChain.quality" @change="editCurve({quality: $event.target.value})">
+            <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+          </select>
+        </div></div>
+        <div class="sp_bar" title="同名驱动组内的多条曲线链共享参考姿态插值权重"><label>驱动组</label><div class="sp_field">
+          <input class="dark_bordered" type="text" placeholder="留空则独立计算" :value="curveChain.driveGroup" @change="editCurve({driveGroup: $event.target.value})" />
+        </div></div>
+      </template>
+    </template>
 
     <!-- ==================== 1. 刚体 ==================== -->
     <template v-if="ui.activeObjectSection === 'rigid_body'">
@@ -784,6 +884,14 @@ export function createPhysicsInspectorPanel(): Panel {
         hints: PHYSICS_HINTS,
         fieldWeightHints: FIELD_WEIGHT_HINTS,
         componentTabs: COMPONENT_TABS,
+        curvePresets: CURVE_CHAIN_PRESETS,
+        curveSides: [{key:'start',label:'起点'}, {key:'end',label:'终点'}],
+        curveTransforms: [{key:'position',label:'位置'}, {key:'rotation',label:'旋转'}],
+        curveNumbers: [
+          {key:'minStretch',label:'最小伸缩',min:.01,max:10,step:.01,hint:'允许单段相对参考长度的伸缩倍率范围'},
+          {key:'maxStretch',label:'最大伸缩',min:.01,max:10,step:.01,hint:'允许单段相对参考长度的伸缩倍率范围'},
+          {key:'maxBendAngle',label:'最大弯角',min:1,max:180,step:1,hint:'相邻段之间允许的最大折弯角度（度）'}
+        ],
         rigidBodyPresets: RIGID_BODY_PRESETS,
         clothPresets: CLOTH_PRESETS,
         softBodyPresets: SOFT_BODY_PRESETS,
@@ -799,11 +907,28 @@ export function createPhysicsInspectorPanel(): Panel {
           softBind: false,
           softAdv: false,
           fields: false,
+          curveTransform: false,
           colliderTransform:false
         }
       };
     },
     computed: {
+      curveChain(): CurveChainConfig | undefined {
+        void this.ui.revision;
+        return physicsStore.getSelectedGroupConfig()?.curveChain;
+      },
+      curvePreset(): string {
+        const c = this.curveChain;
+        return CURVE_CHAIN_PRESETS.find(p => c && Object.entries(p.values).every(([k,v]) => c[k as keyof CurveChainConfig] === v))?.id ?? '';
+      },
+      curveWarning(): string {
+        void this.ui.revision;
+        const d = getPhysicsPreviewHook().getCurveChainDiagnostics?.().find(d => d.groupUuid === this.ui.selectedGroupUuid);
+        if (!d || !(d.unreachable || d.extremeFlip || d.degenerateReferences || d.unsupportedScale || d.warnings.length)) return '';
+        return [...(d.unreachable ? ['接口不可达'] : []), ...(d.extremeFlip ? ['方向翻转'] : []),
+          ...(d.degenerateReferences ? ['参考退化'] : []), ...(d.unsupportedScale ? ['不支持当前缩放'] : []),
+          ...d.warnings, `残差 ${Math.max(d.lengthResidual,d.endpointResidual).toFixed(3)} / ${Math.max(d.bendResidual,d.sectionResidual).toFixed(1)}°`].join(' · ');
+      },
       selectedGroupConfig() {
         const _rev = this.ui.revision;
         void _rev;
@@ -839,6 +964,78 @@ export function createPhysicsInspectorPanel(): Panel {
       }
     },
     methods: {
+      curveAction(action: () => void) {
+        try { action(); }
+        catch (e) { Blockbench.showQuickMessage(e instanceof Error ? e.message : String(e), 4000); }
+      },
+      enableCurve(enabled: boolean) {
+        this.curveAction(() => { physicsStore.setCurveChainEnabled(this.ui.selectedGroupUuid, enabled); });
+      },
+      editCurve(patch: Partial<Omit<CurveChainConfig,'references'|'enabled'>>) {
+        this.curveAction(() => physicsStore.updateCurveChainConfig(this.ui.selectedGroupUuid, patch));
+      },
+      editCurveNumber(key: 'minStretch'|'maxStretch'|'maxBendAngle', value: number) { this.editCurve({[key]:value}); },
+      applyCurvePreset(id: string) {
+        const preset = CURVE_CHAIN_PRESETS.find(p => p.id === id);
+        if (preset) this.editCurve(preset.values);
+      },
+      extractCurve() { this.curveAction(() => { physicsStore.extractCurveChainSegments(this.ui.selectedGroupUuid, true); }); },
+      selectCurveEndpoint(side: 'start'|'end') {
+        physicsStore.selectCurveChainEndpoint(this.ui.selectedCurveEndpoint === side ? null : side);
+      },
+      editCurveEndpoint(side: 'start'|'end', patch: Partial<CurveChainEndpoint>) {
+        this.curveAction(() => physicsStore.updateCurveChainEndpoint(this.ui.selectedGroupUuid, side, patch));
+      },
+      editCurveVector(side: 'start'|'end', key: 'position'|'rotation', axis: number, value: number) {
+        const vector = this.curveChain![`${side}Endpoint`][key].slice() as Vec3;
+        vector[axis] = value;
+        this.editCurveEndpoint(side, {[key]:vector});
+      },
+      curveParents(side: 'start'|'end'): Array<{uuid:string;name:string}> {
+        const c = this.curveChain;
+        if (!c) return [];
+        const blocked = new Set(c.segmentGroupUuids), old = c[`${side}Endpoint`].parentGroupUuid;
+        const groups = typeof Group !== 'undefined' ? Group.all : [];
+        const options = groups.filter(g => {
+          if (g.uuid === old) return true;
+          let node: Group | undefined = g;
+          const visited = new Set<string>();
+          while (node && !visited.has(node.uuid)) {
+            if (blocked.has(node.uuid)) return false;
+            visited.add(node.uuid);
+            node = node.parent instanceof Group ? node.parent : undefined;
+          }
+          return true;
+        }).map(g => ({uuid:g.uuid,name:g.name}));
+        if (old && !options.some(g => g.uuid === old)) options.push({uuid:old,name:`缺失骨骼 (${old})`});
+        return options;
+      },
+      recordCurve() {
+        this.curveAction(() => {
+          const result = physicsStore.recordCurveChainReference();
+          if (result.warnings.length) Blockbench.showQuickMessage(result.warnings.slice(0,2).join('；'), 5000);
+        });
+      },
+      curveError(ref: CurveChainReference): string {
+        const errors = [ref.calibration.startError,ref.calibration.endError];
+        const p = Math.max(...errors.map(e => e.position)), a = Math.max(...errors.flatMap(e => [e.tangentAngle,e.normalAngle]));
+        return p > 1e-4 || a > .1 ? `Δ ${p.toFixed(3)} / ${a.toFixed(1)}°` : '';
+      },
+      renameCurve(ref: CurveChainReference) {
+        const uuid = this.ui.selectedGroupUuid, project = physicsStore.getCurrentProjectKey();
+        new Dialog({id:'simple_physics_rename_reference',title:'重命名参考姿态',
+          form:{name:{label:'名称',type:'text',value:ref.name}},
+          onConfirm: (values: {name:string}) => this.curveAction(() => {
+            if (project === physicsStore.getCurrentProjectKey()) physicsStore.renameCurveChainReference(uuid,ref.id,values.name);
+          })
+        }).show();
+      },
+      deleteCurve(id: string) {
+        this.curveAction(() => {
+          const result = physicsStore.deleteCurveChainReference(this.ui.selectedGroupUuid,id);
+          if (result.warnings.length) Blockbench.showQuickMessage(result.warnings.slice(0,2).join('；'),5000);
+        });
+      },
       clearPointSelection() {
         physicsStore.togglePointSelection('', false);
       },
@@ -878,6 +1075,7 @@ export function createPhysicsInspectorPanel(): Panel {
         if (key === 'rigid_body') return cfg.rigidBody.enabled;
         if (key === 'cloth') return cfg.cloth.enabled;
         if (key === 'soft_body') return cfg.softBody.enabled;
+        if (key === 'curve_chain') return cfg.curveChain.enabled;
         return cfg.collision.enabled;
       },
       toggleComponent(key: GroupPhysicsComponentType) {

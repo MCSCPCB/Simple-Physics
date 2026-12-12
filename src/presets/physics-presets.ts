@@ -3,6 +3,9 @@ import type {
   AxisLimit,
   AxisSpring,
   ClothConfig,
+  CurveChainConfig,
+  CurveChainFrame,
+  CurveChainReference,
   CollisionConfig,
   ConstraintType,
   FieldWeights,
@@ -185,9 +188,32 @@ export function createDefaultCollisionConfig(): CollisionConfig {
   };
 }
 
+export const createCurveChainFrame = ():CurveChainFrame => ({
+  position:[0,0,0],normal:[1,0,0],tangent:[0,1,0],binormal:[0,0,1]
+});
+export function createCurveChainReference():CurveChainReference {
+  return {id:'',name:'参考姿态',recordedTime:0,points:[],segmentFrames:[],startFrame:createCurveChainFrame(),
+    endFrame:createCurveChainFrame(),startParentFrame:createCurveChainFrame(),endParentFrame:createCurveChainFrame(),
+    calibration:{startFrame:createCurveChainFrame(),endFrame:createCurveChainFrame(),
+      startError:{position:0,tangentAngle:0,normalAngle:0},endError:{position:0,tangentAngle:0,normalAngle:0}}};
+}
+export function createDefaultCurveChainConfig():CurveChainConfig {
+  const endpoint=()=>({parentGroupUuid:'',position:[0,0,0] as [number,number,number],
+    rotation:[0,0,0] as [number,number,number],fixedLength:1});
+  return {enabled:false,mode:'chain',segmentGroupUuids:[],driveGroup:'',startEndpoint:endpoint(),
+    endEndpoint:endpoint(),shapeRetention:.85,minStretch:.85,maxStretch:1.15,maxBendAngle:100,
+    quality:'medium',references:[],calibrationMode:'joint'};
+}
+export const CURVE_CHAIN_PRESETS:PresetOption<CurveChainConfig>[] = [
+  {id:'hose',label:'柔韧',description:'较大伸缩余量与弯角，保留参考弧线',values:{shapeRetention:.9,minStretch:.85,maxStretch:1.15,maxBendAngle:100}},
+  {id:'cable',label:'定长',description:'极低伸缩、平滑弯折',values:{shapeRetention:.7,minStretch:.97,maxStretch:1.03,maxBendAngle:75}},
+  {id:'neck',label:'硬挺',description:'强形状保持与较小弯角限制',values:{shapeRetention:1,minStretch:.95,maxStretch:1.05,maxBendAngle:45}}
+];
+
 export function createDefaultGroupPhysics(groupUuid: string): GroupPhysicsData {
   return {
     groupUuid,
+    curveChain: createDefaultCurveChainConfig(),
     rigidBody: createDefaultRigidBodyConfig(),
     cloth: createDefaultClothConfig(),
     softBody: createDefaultSoftBodyConfig(),

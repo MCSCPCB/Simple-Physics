@@ -1,16 +1,34 @@
-import { createRigidScene, compileRigidScene, type RigidScene, type Geometry } from './rigid';
+import { createRigidScene, compileRigidScene, simulateRigidScene, type RigidScene, type Geometry } from './rigid';
 import { createDeformableScene, type DeformableScene } from './deformable-geometry';
-import { compileDeformableScene } from './deformable';
+import { compileDeformableScene, simulateDeformableScene } from './deformable';
 import type { PhysicsProjectDocument } from '../types/physics';
 import type { BoneBinding } from '../state/document';
 import { normalizeDocument } from '../state/document';
 import { rigidCollisionShapes, physicsBoneOwners } from './collision-shapes';
 import { validateColliderBudget } from './surface-collision';
 import type { Vec3 } from '../types/physics';
+import { createCurveChainScene, compileCurveChainScene, simulateCurveChainScene } from './curve-chain';
+import { A, emit } from './ragdoll/core/expression.mjs';
+import { minifier } from './ragdoll/core/minify.mjs';
+import { splitStatements } from './ragdoll/core/chunks.mjs';
+import type { SimulationSnapshot } from './history';
 
 export type PhysicsScene = RigidScene | DeformableScene;
 export const isDeformable = (scene:PhysicsScene):scene is DeformableScene => 'kind' in scene && scene.kind==='deformable';
-export function createPhysicsScene(document:PhysicsProjectDocument,geometry:Geometry,bindings:BoneBinding[],client:any={}) {
+export const isQuasiStaticOnly=(scene:PhysicsScene)=>!isDeformable(scene)&&!!scene.curveOnly;
+export function createPhysicsScene(input:PhysicsProjectDocument,geometry:Geometry,bindings:BoneBinding[],client:any={}):PhysicsScene {
+  const document=normalizeDocument(input);
+  if(!Object.values(document.groups).some(g=>g.curveChain.enabled))return createDynamicScene(document,geometry,bindings,client);
+  const curveChains=createCurveChainScene(document,geometry,bindings);
+  const dynamic=Object.values(document.groups).some(g=>g.rigidBody.enabled||g.cloth.enabled||g.softBody.enabled);
+  if(!dynamic)return {document,geometry,client,config:{},rig:{bodies:[],joints:[],shapePairs:[]},raw:null,curveOnly:true,curveChains};
+  const baseDocument=normalizeDocument(document);
+  Object.values(baseDocument.groups).forEach(g=>g.curveChain.enabled=false);
+  const scene=createDynamicScene(baseDocument,geometry,bindings,client);
+  scene.document=document;scene.curveChains=curveChains;
+  return scene;
+}
+function createDynamicScene(document:PhysicsProjectDocument,geometry:Geometry,bindings:BoneBinding[],client:any={}) {
   const groups=Object.values(document.groups);
   const flexible=groups.filter(g=>g.cloth.enabled||g.softBody.enabled);
   if(!flexible.length)return createRigidScene(document,geometry,bindings,client);
@@ -49,5 +67,61 @@ export function createPhysicsScene(document:PhysicsProjectDocument,geometry:Geom
   if(errors.length)throw new Error(errors.join('\n'));
   return scene;
 }
-export const compilePhysicsScene=(scene:PhysicsScene,id:string,reserved:string[]=[],variablePrefix='')=>isDeformable(scene)
-  ?compileDeformableScene(scene,id,reserved,variablePrefix):compileRigidScene(scene,id,reserved,variablePrefix);
+export function compilePhysicsScene(scene:PhysicsScene,id:string,reserved:string[]=[],variablePrefix=''):any {
+  const base=isQuasiStaticOnly(scene)?undefined:isDeformable(scene)
+    ?compileDeformableScene(scene,id,reserved,variablePrefix):compileRigidScene(scene,id,reserved,variablePrefix);
+  if(!scene.curveChains)return base;
+  const curve=compileCurveChainScene(scene.curveChains,id,reserved,variablePrefix);
+  if(!base)return curve;
+  // Re-namespace the combined AST, not already minified source strings. This
+  // prevents variable collisions and retains the existing dynamic carrier order.
+  const initial=[...base.initialize,...curve.initialize],all=[...base.frameChunks,...curve.frameChunks];
+  const namespace=minifier({frequencyText:emit([initial,all]),reservedNames:reserved,
+    externalNames:[],variablePrefix});
+  const source=(nodes:any[],target='molang')=>target==='molang'?namespace(emit(nodes)):emit(nodes,target);
+  const splitCache=new Map<any,any[]>();
+  const chunks=all.flatMap((nodes,i)=>{
+    if(!splitCache.has(nodes))splitCache.set(nodes,splitStatements(nodes,source,{limit:63000,target:60000,prefix:'combined'+i}));
+    return splitCache.get(nodes)!;
+  });
+  const initialized=new Set(initial.filter((n:any)=>n.kind==='set').map((n:any)=>n.name));
+  const seen=new Set<any>();
+  const initializeCarriers=(ns:any[])=>{
+    if(seen.has(ns))return;seen.add(ns);
+    for(const n of ns)if(n.kind==='set'&&n.name.startsWith('v.')&&!initialized.has(n.name)){
+      initial.push(A(n.name,0));initialized.add(n.name);
+    }else if(n.kind==='if'){initializeCarriers(n.yes);initializeCarriers(n.no);}
+    else if(n.kind==='loop')initializeCarriers(n.body);
+  };
+  chunks.forEach(initializeCarriers);
+  const initChunks=splitStatements(initial,source,{limit:63000,target:60000,prefix:'combinedinit'});
+  const computeAnimations:Record<string,any>={},computeOrder:string[]=[],definitions=new Map<string,string>(),texts=new Map<any,string>();
+  const frameSources=chunks.map((nodes:any[],i:number)=>{
+    if(!texts.has(nodes))texts.set(nodes,source(nodes)+'return 0;');
+    const text=texts.get(nodes)!;
+    let name=definitions.get(text);
+    if(!name){name=`animation.simple_physics.${id}.combined.${definitions.size}`;definitions.set(text,name);
+      computeAnimations[name]={loop:true,animation_length:1,anim_time_update:text};}
+    computeOrder.push(name);return text;
+  });
+  const rawChannels={...(base.rawChannels??base.animation('js').bones),...curve.rawChannels};
+  return {initialize:initChunks.flat(),initializeSources:initChunks.map((ns:any[])=>source(ns)),frameChunks:chunks,
+    frameSources,preAnimationSources:[],computeAnimations,computeOrder,names:namespace.roots,source,rawChannels,
+    animation:(target='molang')=>({loop:true,override_previous_animation:true,bones:Object.fromEntries(Object.entries(rawChannels).map(([bone,c]:[string,any])=>
+      [bone,Object.fromEntries(Object.entries(c).map(([key,values])=>[key,(values as any[]).map(v=>typeof v==='string'&&target==='molang'?namespace(v):v)]))]))})};
+}
+
+export function simulatePhysicsScene(scene:PhysicsScene,poses:Record<string,any>) {
+  const curve=scene.curveChains?simulateCurveChainScene(scene.curveChains,poses):undefined;
+  if(isQuasiStaticOnly(scene))return curve!;
+  const base=isDeformable(scene)?simulateDeformableScene(scene,poses):simulateRigidScene(scene,poses);
+  // Keep the original scope for existing velocity/debug/impulse consumers.
+  return {scope:base.scope,
+    step:(dt:number)=>{base.step(dt);curve?.step(dt);},
+    setPoses:(next:Record<string,any>)=>{base.setPoses(next);curve?.setPoses(next);},
+    transforms:()=>[...base.transforms(),...(curve?.transforms()??[])],
+    diagnostics:()=>curve?.diagnostics()??[],
+    snapshot:():SimulationSnapshot=>({...base.snapshot(),curve:curve?.snapshot()} as SimulationSnapshot),
+    restore:(saved:SimulationSnapshot)=>{base.restore(saved);if(curve&&(saved as any).curve)curve.restore((saved as any).curve);}
+  };
+}

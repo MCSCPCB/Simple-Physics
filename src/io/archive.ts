@@ -2,8 +2,9 @@ import JSZip from 'jszip';
 import { clone } from '../state/document';
 import type { Geometry } from '../runtime/rigid';
 import { compilePhysicsScene, isDeformable, type PhysicsScene } from '../runtime/scene';
+import { simulateCurveChainScene, curveChainBindPoses } from '../runtime/curve-chain';
 import type { BakedAnimation } from '../runtime/bake';
-import type { ExportPhysicsOptions } from '../types/physics';
+import type { ExportPhysicsOptions, CurveChainDiagnostics } from '../types/physics';
 
 export type PackFiles = Map<string, Uint8Array>;
 export const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value, null, 2));
@@ -88,7 +89,7 @@ function addGeometryFragments(files: PackFiles, source: Geometry, generated: Geo
 }
 
 /** Only additions and required replacements; no original pack or model copy. */
-export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysicsOptions) {
+export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysicsOptions, previewDiagnostics:CurveChainDiagnostics[]=[]) {
   const deformable = isDeformable(scene);
   validateExportOptions(options, deformable);
   const source = deformable ? scene.sourceGeometry : scene.geometry;
@@ -110,7 +111,7 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
   const scripts: Record<string, any> = {
     initialize: program.initializeSources,
     ...(program.preAnimationSources.length ? { pre_animation: program.preAnimationSources } : {}),
-    animate: [...compute, deformable ? outputAlias : { [outputAlias]: program.names.get('v.active') }],
+    animate: [...compute, deformable || scene.curveChains ? outputAlias : { [outputAlias]: program.names.get('v.active') }],
     should_update_bones_and_effects_offscreen: true
   };
   files.set(paths.definitionPath, jsonBytes({
@@ -122,7 +123,21 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
     animations: { ...program.computeAnimations, [animationId]: program.animation() }
   }));
   addGeometryFragments(files, source, scene.geometry, options);
-  return { files, program };
+  const bindDiagnostics=scene.curveChains
+    ?simulateCurveChainScene(scene.curveChains,curveChainBindPoses(scene.curveChains.geometry)).diagnostics():[];
+  const liveDiagnostics=previewDiagnostics.filter(d=>scene.curveChains?.chains.some(c=>c.groupUuid===d.groupUuid));
+  const diagnostics=[...bindDiagnostics,...liveDiagnostics];
+  const warnings=[...(scene.curveChains?.warnings??[]),...diagnostics.flatMap(d=>d.warnings.map(w=>`${d.groupUuid}：${w}`))];
+  // Warnings never block an export. Persist the numeric diagnostics beside the
+  // fragment so integrations can display them even without a live preview.
+  if(scene.curveChains)files.set('simple_physics/curve_chain_diagnostics.json',jsonBytes({
+    bindPose:bindDiagnostics,suppliedPreview:liveDiagnostics,
+    runtimeVariables:Object.fromEntries(scene.curveChains.chains.map((c,i)=>[c.groupUuid,Object.fromEntries([
+      'lengthResidual','bendResidual','endpointResidual','sectionResidual','unreachable','flip','scaleError','weight','hit','solves'
+    ].map(key=>[key,program.names.get(`v.cc${i}_${key}`)]))])),
+    diagnostics,warnings
+  }));
+  return { files, program, diagnostics, warnings };
 }
 
 export function buildBakedFragments(source: Geometry, result: BakedAnimation, options: ExportPhysicsOptions): PackFiles {
@@ -142,6 +157,10 @@ export function buildBakedFragments(source: Geometry, result: BakedAnimation, op
     } }
   }));
   addGeometryFragments(files, source, result.geometry, options);
+  if(result.diagnostics?.length)files.set('simple_physics/curve_chain_diagnostics.json',jsonBytes({
+    sampledPose:'baked_samples',diagnostics:result.diagnostics,
+    warnings:[...new Set(result.diagnostics.flatMap(d=>d.warnings.map(w=>`${d.groupUuid}：${w}`)))]
+  }));
   return files;
 }
 

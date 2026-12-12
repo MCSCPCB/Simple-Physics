@@ -1,10 +1,8 @@
 import type { IPhysicsPreviewHook, PreviewMountTarget, PreviewTestImpulseKind } from '../hooks/preview';
-import type { PreviewDisplayOptions } from '../types/physics';
+import type { PreviewDisplayOptions, Vec3 } from '../types/physics';
 import { physicsStore } from '../state/store';
 import { currentScene } from './blockbench';
-import { simulateRigidScene } from './rigid';
-import { isDeformable, type PhysicsScene } from './scene';
-import { simulateDeformableScene } from './deformable';
+import { isDeformable, isQuasiStaticOnly, simulatePhysicsScene, type PhysicsScene } from './scene';
 import { DeformableMesh } from './deformable-preview';
 import { capturePose, applyTransforms } from './ragdoll/preview/transforms.js';
 import { PhysicsViewport } from './viewport';
@@ -27,6 +25,7 @@ function restoreMeshPoses(saved: ReturnType<typeof saveMeshPose>[]) {
 
 /** Uses Blockbench's native preview and the exported scalar program. */
 export class PhysicsPreview implements IPhysicsPreviewHook {
+  getCurveChainDiagnostics() { return this.state?.simulation.diagnostics()??[]; }
   private modal: Preview | null = null;
   private mounts = new Set<PreviewMountTarget>();
   private display: PreviewDisplayOptions | null = null;
@@ -39,7 +38,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   private pointEditSession:object|null=null;
   private state: {
     project: ModelProject; groups: Group[]; root: THREE.Object3D; scene: PhysicsScene;
-    simulation: ReturnType<typeof simulateRigidScene> | ReturnType<typeof simulateDeformableScene>;
+    simulation: ReturnType<typeof simulatePhysicsScene>;
     generated: DeformableMesh | null; animationTime: number; originalTime: number;
     saved: Array<{ mesh: THREE.Object3D; position: THREE.Vector3; quaternion: THREE.Quaternion; scale: THREE.Vector3; visible: boolean }>;
     cubes: Array<{ mesh: THREE.Object3D; visible: boolean }>;
@@ -62,6 +61,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   }
   onUnmount(target: PreviewMountTarget): void {
     this.mounts.delete(target);
+    if (target === 'main_viewport') this.editor.clearCurveHelpers?.();
     if (target === 'modal_window') { this.modal?.delete(); this.modal = null; }
     if (!this.mounts.size) {
       this.editor.unmount();
@@ -102,6 +102,23 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.ensureSimulation();
     if (!this.state || this.state.project !== Project) return;
     const state=this.state,version=++this.seekVersion,target=Math.round(time*60);
+    if(state.scene&&isQuasiStaticOnly(state.scene)){
+      const visible=[...(state.saved??[]).map(s=>s.mesh),...(state.cubes??[]).map(c=>c.mesh)].map(saveMeshPose);
+      const snapshot=state.simulation.snapshot(),previousTime=state.animationTime;
+      try{
+        state.animationTime=time;
+        this.sampleAnimation(time);
+        state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
+        state.simulation.step(0);
+        this.draw();
+        this.history.put(target,state.simulation.snapshot());
+      }catch(error){
+        state.simulation.restore(snapshot);state.animationTime=previousTime;
+        restoreMeshPoses(visible);state.root.updateMatrixWorld(true);
+        throw error;
+      }finally{withNativeTimeline(()=>{Timeline.time=time;});}
+      return;
+    }
     const checkpoint=this.history.at(target)!;
     const visiblePose=[...state.saved.map(s=>s.mesh),...state.cubes.map(c=>c.mesh)].map(saveMeshPose);
     const restoreVisiblePose=()=>{restoreMeshPoses(visiblePose);state.root.updateMatrixWorld(true);};
@@ -157,7 +174,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       });
       root.updateMatrixWorld(true);
       const poses = capturePose(groups, root, THREE);
-      const simulation = isDeformable(scene)?simulateDeformableScene(scene,poses):simulateRigidScene(scene, poses);
+      const simulation = simulatePhysicsScene(scene,poses);
       this.state = { project: Project, groups, root, scene, simulation, saved, generated:null,
         animationTime:0,originalTime,
         cubes };
@@ -217,6 +234,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     applyTransforms([...this.state.groups,...(this.state.generated?.groups??[])], transforms);
     if(this.state.generated&&isDeformable(this.state.scene))this.state.generated.updateDebug(this.state.scene,this.state.simulation.scope.v);
     this.state.root.updateMatrixWorld(true);
+    this.updateCurveHelpers();
     this.editor.updateSpatialRelations();
     if (this.debug) {
       const positions = this.debug.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -238,9 +256,11 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     if (!this.baking) this.modal?.render();
   }
   onReset(): void {
+    this.editor.cancelDrag?.();
     this.seekVersion++;this.history.clear();this.impulses=[];
     const state = this.state;
     this.state = null;
+    if (state?.scene?.curveChains) physicsStore.state.revision++;
     this.clearOverlay();
     if (state) {
       state.generated?.dispose();
@@ -253,6 +273,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       for (const c of state.cubes) c.mesh.visible = c.visible;
       state.root.updateMatrixWorld(true);
     }
+    this.editor.setCurveChainPoints?.(new Map());
     this.editor.refresh();
   }
   onDisplayOptionsChange(display: PreviewDisplayOptions): void {
@@ -322,6 +343,29 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   }
   onDocumentUpdated(): void { this.onReset(); }
   onSelectionChange(): void { this.editor.refresh(); }
+  onNativeFrame(): void {
+    // Silent solver sampling must not publish intermediate helper positions.
+    if (!this.state) this.editor.updateSpatialRelations();
+  }
+  private updateCurveHelpers(): void {
+    const state = this.state;
+    if (!state?.scene.curveChains) return;
+    const simulation = state.simulation;
+    // Mixed simulation preserves its dynamic scope; its public snapshot carries
+    // the independent curve scope. Never read dynamic variables as curve points.
+    const variables = 'points' in simulation ? undefined :
+      (simulation.snapshot() as import('./history').SimulationSnapshot & {curve?:import('./history').SimulationSnapshot}).curve?.variables;
+    const points = new Map<string,Vec3[]>();
+    state.scene.curveChains.chains.forEach((chain,index) => {
+      const values = 'points' in simulation ? simulation.points(index) :
+        Array.from({length:chain.bones.length+1},(_,i) =>
+          ['x','y','z'].map(a => variables?.[`cc${index}_p${i}_${a}`] ?? NaN) as Vec3);
+      if (values.every(p => p.every(Number.isFinite))) points.set(chain.groupUuid,values);
+    });
+    this.editor.setCurveChainPoints(points);
+    // Diagnostics are outside Vue's document; invalidate the compact panel bar.
+    physicsStore.state.revision++;
+  }
   onPointEditChanged(): void {
     const edit=physicsStore.state.pointEdit;
     if(edit.active&&this.pointEditSession!==edit){
@@ -354,6 +398,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     const bones=this.localPose([...this.state.groups,...(this.state.generated?.groups??[])]);
     const scene=this.state.scene;
     return {...bakeSamples(scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false}),
+      diagnostics:this.state.simulation.diagnostics?.() ?? [],
       sourceGeometry:isDeformable(scene)?scene.sourceGeometry:scene.geometry,
       cubeSources:isDeformable(scene)?Object.fromEntries(scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
       physicsBones:this.state.simulation.transforms().map((b:any)=>b.bone)};
@@ -375,12 +420,13 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     physicsStore.cancelPendingSeek(state.animationTime);
     const previousTime=state.animationTime,project=state.project;
     const frames=Math.round(options.duration*60),stride=60/options.fps,samples:BakeSample[]=[];
+    const diagnostics:import('../types/physics').CurveChainDiagnostics[]=[];
     const boneCount=state.groups.length+(isDeformable(state.scene)?state.scene.tiles.length*3:0);
     try{
       if((Math.ceil(frames/stride)+1)*boneCount*3>200000)throw new Error('烘焙超过 20 万个通道样本，请降低帧率、缩短片段或减少细分。');
       state.animationTime=0;this.sampleAnimation();
       const poses=capturePose(state.groups,state.root,THREE);
-      const simulation=isDeformable(state.scene)?simulateDeformableScene(state.scene,poses):simulateRigidScene(state.scene,poses);
+      const simulation=simulatePhysicsScene(state.scene,poses);
       let slice=performance.now();
       for(let frame=0;frame<=frames;frame++){
         if(this.state!==state||Project!==project)throw new Error('项目或物理设置已改变，烘焙已取消。');
@@ -391,13 +437,14 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
           const bones=new Map(this.localPose(state.groups).map(b=>[b.bone,b]));
           for(const b of simulation.transforms())bones.set(b.bone,b);
           samples.push({time:frame/60,bones:[...bones.values()]});
+          diagnostics.push(...simulation.diagnostics());
         }
         if(performance.now()-slice>12&&frame<frames){
           Blockbench.setProgress(frame/frames);
           await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));slice=performance.now();
         }
       }
-      return {...bakeSamples(state.scene.geometry,samples,options),
+      return {...bakeSamples(state.scene.geometry,samples,options),diagnostics,
         sourceGeometry:isDeformable(state.scene)?state.scene.sourceGeometry:state.scene.geometry,
         cubeSources:isDeformable(state.scene)?Object.fromEntries(state.scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
         physicsBones:simulation.transforms().map((b:any)=>b.bone)};
@@ -440,8 +487,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       this.baking = true;
       state.animationTime = 0; this.sampleAnimation();
       const poses = capturePose(state.groups, state.root, THREE);
-      state.simulation = isDeformable(state.scene)
-        ? simulateDeformableScene(state.scene, poses) : simulateRigidScene(state.scene, poses);
+      state.simulation = simulatePhysicsScene(state.scene, poses);
       const check = () => {
         if (Project !== project || this.state !== state ||
           (viewport !== this.modal && (typeof main_preview === 'undefined' || viewport !== main_preview)))

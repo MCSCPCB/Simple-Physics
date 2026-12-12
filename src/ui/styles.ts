@@ -235,7 +235,7 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
 /* 顶部对象物理类型切换栏（复用 Blockbench 风格分节图标条） */
 .sp_component_strip {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   margin-bottom: 8px;
 }
@@ -444,6 +444,36 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
   padding: 0 8px;
   font-size: 12px;
 }
+
+.sp_action_row button.selected {
+  background: var(--color-accent);
+  color: var(--color-light);
+}
+.sp_warn_bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0;
+  color: var(--color-warning, #e7b86b);
+  font-size: 11px;
+}
+.sp_warn_bar i { font-size: 15px; flex-shrink: 0; }
+.sp_warn_bar span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp_curve_enable, .sp_curve_segments, .sp_curve_reference {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.sp_curve_enable select { flex: 1; }
+.sp_curve_segments { flex-wrap: wrap; font-size: 11px; }
+.sp_curve_segments button { margin-left: auto; padding: 0 5px; }
+.sp_curve_reference { margin: 2px 0; }
+.sp_curve_reference_name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp_curve_reference small { flex-shrink: 0; color: var(--color-subtle_text); font-size: 10px; }
+.sp_curve_reference .sp_curve_error { color: var(--color-warning, #e7b86b); }
+.sp_curve_reference .sp_inline_btn { flex-shrink: 0; width: 22px; height: 22px; }
+.sp_curve_reference .material-icons { font-size: 15px; }
 
 .sp_inline_btn {
   width: 26px;

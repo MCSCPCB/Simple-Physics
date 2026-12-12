@@ -110,7 +110,12 @@ const materialFields:Record<string,Record<string,[string,number,number]>>={
   },
   collision:{damping:['接触阻尼',0,100],friction:['接触摩擦',0,100],thicknessOuter:['外厚度（米）',0,100]}
 };
-const component=()=>({rigid_body:'rigidBody',soft_body:'softBody',cloth:'cloth',collision:'collision'} as const)[physicsStore.state.activeObjectSection];
+// Curve-chain authoring is supplied by the phase-2 panel, not this legacy dialog.
+const component=()=>{
+  const section=physicsStore.state.activeObjectSection;
+  if(section==='curve_chain')throw new Error('曲线链请使用专用配置接口');
+  return ({rigid_body:'rigidBody',soft_body:'softBody',cloth:'cloth',collision:'collision'} as const)[section];
+};
 const read=(object:any,path:string)=>path.split('.').reduce((v,k)=>v[k],object);
 const write=(object:any,path:string,value:any)=>{const keys=path.split('.'),last=keys.pop()!;keys.reduce((v,k)=>v[k],object)[last]=value;};
 function materials(){

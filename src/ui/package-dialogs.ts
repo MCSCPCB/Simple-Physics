@@ -66,6 +66,11 @@ export function openPhysicsExportDialog(): void {
           options, document: physicsStore.getDocumentSnapshot()
         }).then(res => {
           if (!res.success) error(res.message || '导出失败。');
+          else if (res.warnings?.length) {
+            const warnings = [...new Set(res.warnings)];
+            Blockbench.showMessageBox({ title: '物理资源包已导出', icon: 'warning',
+              message: `导出成功，存在 ${warnings.length} 项警告：\n\n${warnings.slice(0, 8).join('\n')}${warnings.length > 8 ? '\n…其余警告见资源包诊断文件。' : ''}` });
+          }
         }).catch(error);
       } catch (e) {
         error(e);

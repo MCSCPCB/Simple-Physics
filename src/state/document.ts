@@ -1,7 +1,7 @@
 import { PHYSICS_SCHEMA_VERSION } from '../constants';
 import {
   createDefaultGroupPhysics, createDefaultProjectDocument,
-  createConstraintObject, createForceFieldObject, createPinZoneObject
+  createConstraintObject, createForceFieldObject, createPinZoneObject, createCurveChainReference, createCurveChainFrame
 } from '../presets/physics-presets';
 import type { PhysicsProjectDocument } from '../types/physics';
 
@@ -16,7 +16,14 @@ function merge(template: any, input: any, path: string): any {
   if (input === undefined) return clone(template);
   if (Array.isArray(template)) {
     if (!Array.isArray(input)) return fail(path, '需要数组');
+    if (path.endsWith('.points')) return input.map((p,i)=> {
+      if(!Array.isArray(p)||p.length!==3||p.some(n=>typeof n!=='number'||!Number.isFinite(n)))
+        fail(`${path}[${i}]`,'需要三个有限数值');
+      return [...p];
+    });
     const entry = path.endsWith('.seams') ? { a: '', b: '', stiffness: 50, damping: 1, length: -1 }
+      : path.endsWith('.references') ? createCurveChainReference()
+      : path.endsWith('.segmentFrames') ? createCurveChainFrame()
       : path.endsWith('.referencePoints') ? { key:'',position:[0,0,0] }
       : path.endsWith('.compoundShapes') ? { bone: '', cube: 0, shape: 'box' }
       : path === 'tracks' ? { target: '', property: 'pin', enabled: true, loop: false, keyframes: [] }
@@ -93,6 +100,7 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     if (!safeKey(id)) fail('groups', '非法组标识');
     const g = merge(createDefaultGroupPhysics(id), raw, `groups.${id}`);
     g.groupUuid = id;
+    validateCurveChain(g.curveChain,id);
     const references=new Set<string>();
     for(const point of g.referencePoints){
       if(references.has(point.key)||point.position.length!==3||point.position.some((n:unknown)=>typeof n!=='number'))
@@ -203,6 +211,7 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     }
     return value;
   });
+  validateCurveChainOwnership(result);
   for(const track of result.tracks){
     const group=result.groups[track.target];
     if(track.property==='field_strength'){
@@ -251,6 +260,9 @@ export function remapDocument(document: PhysicsProjectDocument, bones: BoneBindi
   result.groups = Object.fromEntries(Object.entries(result.groups).map(([id, g]) => {
     g.groupUuid = ref(id);
     g.cloth.edgePins.targetGroupUuid = ref(g.cloth.edgePins.targetGroupUuid);
+    g.curveChain.segmentGroupUuids=g.curveChain.segmentGroupUuids.map(ref);
+    g.curveChain.startEndpoint.parentGroupUuid=ref(g.curveChain.startEndpoint.parentGroupUuid);
+    g.curveChain.endEndpoint.parentGroupUuid=ref(g.curveChain.endEndpoint.parentGroupUuid);
     g.interactions.excludeGroups=g.interactions.excludeGroups.map(ref);
     return [g.groupUuid, g];
   }));
@@ -262,4 +274,54 @@ export function remapDocument(document: PhysicsProjectDocument, bones: BoneBindi
   }
   result.bindings = Object.fromEntries(bones.map(b => [b.uuid, { name: b.name, path: b.path }]));
   return result;
+}
+
+function validateCurveChain(c:import('../types/physics').CurveChainConfig,id:string):void {
+  choice(c.mode,['chain','segments'],id);
+  choice(c.quality,['low','medium','high'],id);
+  choice(c.calibrationMode,['joint','explicit'],id);
+  bounds(c.shapeRetention,id,0,1);bounds(c.minStretch,id,.01,10);bounds(c.maxStretch,id,.01,10);
+  bounds(c.maxBendAngle,id,1,180);
+  if(c.minStretch>c.maxStretch)fail(id,'曲线链伸缩下限不能超过上限');
+  if(c.segmentGroupUuids.some(s=>typeof s!=='string'||!s)||new Set(c.segmentGroupUuids).size!==c.segmentGroupUuids.length)
+    fail(id,'曲线链段骨骼必须非空且不重复');
+  if(c.segmentGroupUuids.length>64)fail(id,'曲线链最多 64 段');
+  const vec=(v:number[])=>{if(v.length!==3||v.some(n=>typeof n!=='number'||!Number.isFinite(n)))fail(id,'曲线链需要三个有限数值');};
+  const frame=(f:import('../types/physics').CurveChainFrame)=>{
+    [f.position,f.normal,f.tangent,f.binormal].forEach(vec);
+    const dot=(a:number[],b:number[])=>a.reduce((s,n,i)=>s+n*b[i],0);
+    const [x,y,z]=[f.normal,f.tangent,f.binormal];
+    if([x,y,z].some(a=>Math.abs(dot(a,a)-1)>1e-4)||Math.abs(dot(x,y))+Math.abs(dot(x,z))+Math.abs(dot(y,z))>1e-4||
+      dot([x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]],z)<.9999)
+      fail(id,'曲线链接口必须是右手正交单位框架');
+  };
+  for(const e of [c.startEndpoint,c.endEndpoint]){vec(e.position);vec(e.rotation);bounds(e.fixedLength,id,.000001,1e6);}
+  if(c.references.length>2)fail(id,'首版曲线链最多两个参考姿态');
+  const ids=new Set<string>();
+  for(const r of c.references){
+    if(!r.id||ids.has(r.id))fail(id,'曲线链参考 ID 不能为空或重复');
+    ids.add(r.id);bounds(r.recordedTime,id,0,1e9);
+    if(r.points.length!==c.segmentGroupUuids.length+1||r.points.length<5)fail(id,'曲线链参考需要至少四段且点数须等于段数加一');
+    r.points.forEach(vec);
+    if(r.segmentFrames.length&&r.segmentFrames.length!==c.segmentGroupUuids.length)fail(id,'曲线链参考骨骼框架数量须等于段数');
+    r.segmentFrames.forEach(frame);
+    for(let i=1;i<r.points.length;i++)if(Math.hypot(...r.points[i].map((n,k)=>n-r.points[i-1][k]))<1e-6)fail(id,'曲线链参考包含零长度段');
+    [r.startFrame,r.endFrame,r.startParentFrame,r.endParentFrame,r.calibration.startFrame,r.calibration.endFrame].forEach(frame);
+    for(const error of [r.calibration.startError,r.calibration.endError])for(const n of Object.values(error))bounds(n,id,0,1e9);
+  }
+}
+
+/** Includes every explicitly driven segment, not just the configuration owner. */
+export function validateCurveChainOwnership(document:PhysicsProjectDocument):void {
+  const writers=new Map<string,string>();
+  const claim=(id:string,owner:string)=>{if(writers.has(id))fail(id,`禁止同骨骼多求解器写入：${writers.get(id)} / ${owner}`);writers.set(id,owner);};
+  for(const g of Object.values(document.groups)){
+    const c=g.curveChain;
+    if(!c?.enabled)continue;
+    if(g.rigidBody.enabled||g.cloth.enabled||g.softBody.enabled)fail(g.groupUuid,'曲线链与刚体/布料/软体互斥');
+    for(const id of c.segmentGroupUuids)claim(id,`曲线链 ${g.groupUuid}`);
+  }
+  for(const g of Object.values(document.groups))if(g.rigidBody.enabled||g.cloth.enabled||g.softBody.enabled){
+    if(writers.has(g.groupUuid))fail(g.groupUuid,'禁止同骨骼多求解器写入');
+  }
 }

@@ -1,0 +1,521 @@
+/**
+ * Reference-driven, quasi-static curve chains. No velocities, elapsed-time input,
+ * previous-frame shape, hidden constraint relaxation, or generated bones.
+ * The same scalar AST executes in the offline preview and in exported Molang.
+ */
+import type { CurveChainConfig, CurveChainDiagnostics, CurveChainEndpoint, CurveChainFrame,
+  CurveChainReference, PhysicsProjectDocument, Vec3 } from '../types/physics';
+import type { BoneBinding } from '../state/document';
+import { clone, normalizeDocument } from '../state/document';
+import { createCurveChainFrame, createCurveChainReference } from '../presets/physics-presets';
+import type { Geometry } from './rigid';
+import { boneFrames, toWorld, quaternionEuler } from './ragdoll/rig.js';
+import { modelRotation, rotate } from './ragdoll/core/math.mjs';
+import { A, If, Loop, emit, cross as crossExpr, dot as dotExpr } from './ragdoll/core/expression.mjs';
+import { splitStatements } from './ragdoll/core/chunks.mjs';
+import { minifier } from './ragdoll/core/minify.mjs';
+import { executor } from './ragdoll/preview/evaluator.js';
+import { testMath } from './ragdoll/core/program.mjs';
+import type { SimulationSnapshot } from './history';
+import { bakeSamples, type BakeOptions } from './bake';
+
+const axes=['x','y','z'];
+const add=(a:Vec3,b:Vec3):Vec3=>a.map((v,i)=>v+b[i]) as Vec3;
+const sub=(a:Vec3,b:Vec3):Vec3=>a.map((v,i)=>v-b[i]) as Vec3;
+const mul=(a:Vec3,s:number):Vec3=>a.map(v=>v*s) as Vec3;
+const dot=(a:Vec3,b:Vec3)=>a.reduce((s,v,i)=>s+v*b[i],0);
+const cross=(a:Vec3,b:Vec3):Vec3=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit=(a:Vec3):Vec3=>{const l=Math.hypot(...a);if(l<1e-10)throw new Error('曲线链方向退化，不能构成接口框架');return mul(a,1/l);};
+const angle=(a:Vec3,b:Vec3)=>Math.acos(Math.max(-1,Math.min(1,dot(a,b))))*180/Math.PI;
+const basis=(f:CurveChainFrame)=>[f.normal,f.tangent,f.binormal];
+const localVector=(f:CurveChainFrame,v:Vec3):Vec3=>basis(f).map(a=>dot(a,v)) as Vec3;
+const worldVector=(f:CurveChainFrame,v:Vec3):Vec3=>basis(f).reduce((s,a,i)=>add(s,mul(a,v[i])),[0,0,0] as Vec3);
+const localPoint=(f:CurveChainFrame,p:Vec3)=>localVector(f,sub(p,f.position));
+const worldPoint=(f:CurveChainFrame,p:Vec3)=>add(f.position,worldVector(f,p));
+const orthogonal=(t:Vec3,n:Vec3):Vec3=>{
+  const p=sub(n,mul(t,dot(t,n)));
+  return unit(Math.hypot(...p)>1e-8?p:cross(t,Math.abs(t[0])<.8?[1,0,0]:[0,0,1]));
+};
+export function curveChainFrame(position:Vec3,tangent:Vec3,normal:Vec3):CurveChainFrame {
+  const t=unit(tangent),n=orthogonal(t,normal);
+  return {position:[...position],tangent:t,normal:n,binormal:cross(n,t)};
+}
+export function curveFrameFromRotation(position:Vec3,rotation:Vec3):CurveChainFrame {
+  const q=modelRotation(rotation);
+  return curveChainFrame(position,rotate(q,[0,1,0]),rotate(q,[1,0,0]));
+}
+function relativeFrame(parent:CurveChainFrame,f:CurveChainFrame):CurveChainFrame {
+  return curveChainFrame(localPoint(parent,f.position),localVector(parent,f.tangent),localVector(parent,f.normal));
+}
+function composeFrame(parent:CurveChainFrame,f:CurveChainFrame):CurveChainFrame {
+  return curveChainFrame(worldPoint(parent,f.position),worldVector(parent,f.tangent),worldVector(parent,f.normal));
+}
+function frameEuler(f:CurveChainFrame):Vec3 {
+  // Inverse Rz(-z) Ry(y) Rx(-x), with a deterministic gimbal branch.
+  const m=basis(f),sy=Math.max(-1,Math.min(1,-m[0][2])),k=180/Math.PI;
+  return Math.abs(sy)<.9999999
+    ?[-Math.atan2(m[1][2],m[2][2])*k,Math.asin(sy)*k,-Math.atan2(m[0][1],m[0][0])*k]
+    :[0,Math.asin(sy)*k,-Math.atan2(-m[1][0],m[1][1])*k];
+}
+function endpointFrame(e:CurveChainEndpoint):CurveChainFrame {return curveFrameFromRotation(e.position,e.rotation);}
+
+export function curveChainFeature(start:CurveChainFrame,end:CurveChainFrame,scale:number):number[] {
+  return [...mul(localPoint(start,end.position),1/scale),...basis(end).flatMap(a=>localVector(start,a))];
+}
+const referenceScale=(c:CurveChainConfig)=>Math.max(1e-6,c.references[0].points.slice(1).reduce((s,p,i)=>
+  s+Math.hypot(...sub(p,c.references[0].points[i])),0));
+
+/** Joint calibration is an authoring operation only; runtime never moves bindings.
+ * Originals and the two measured errors survive every recalibration unchanged. */
+export function calibrateCurveChain(config:CurveChainConfig) {
+  const c=clone(config),warnings:string[]=[];
+  if(!c.references.length)return {config:c,warnings,errors:[]};
+  for(const side of ['start','end'] as const){
+    const endpoint=c[`${side}Endpoint`];
+    const locals=c.references.map(r=>relativeFrame(r[`${side}ParentFrame`],r[`${side}Frame`]));
+    if(c.calibrationMode==='joint'){
+      const average=(key:'position'|'tangent'|'normal')=>mul(locals.reduce((s,f)=>add(s,f[key]),[0,0,0] as Vec3),1/locals.length);
+      if(Math.hypot(...average('tangent'))<1e-6)throw new Error('曲线链参考接口方向相反，无法联合校准；请使用显式接口');
+      const f=curveChainFrame(average('position'),average('tangent'),average('normal'));
+      endpoint.position=f.position;endpoint.rotation=frameEuler(f);
+    }
+    for(const r of c.references){
+      const f=composeFrame(r[`${side}ParentFrame`],endpointFrame(endpoint)),raw=r[`${side}Frame`];
+      r.calibration[`${side}Frame`]=f;
+      const error={position:Math.hypot(...sub(f.position,raw.position)),tangentAngle:angle(f.tangent,raw.tangent),normalAngle:angle(f.normal,raw.normal)};
+      r.calibration[`${side}Error`]=error;
+      if(error.position>1e-4||error.tangentAngle>.1||error.normalAngle>.1)warnings.push(`${r.name} ${side}：接口校准偏差 ${error.position.toFixed(4)}，切线 ${error.tangentAngle.toFixed(2)}°，截面 ${error.normalAngle.toFixed(2)}°`);
+    }
+  }
+  return {config:c,warnings,errors:c.references.map(r=>({id:r.id,...clone(r.calibration)}))};
+}
+
+/** Query poses are model-space TRS at the bone pivot (the existing preview contract). */
+export function curveChainBindPoses(geometry:Geometry):Record<string,any> {
+  const frames=boneFrames(geometry);
+  return Object.fromEntries(geometry.bones.map(b=>{
+    const f=frames.get(b.name),p=toWorld(f,b.pivot??[0,0,0]),r=quaternionEuler(f.q);
+    return [b.name,{t:Object.fromEntries(axes.map((a,i)=>[a,p[i]])),r:Object.fromEntries(axes.map((a,i)=>[a,r[i]])),s:{x:1,y:1,z:1}}];
+  }));
+}
+function poseFrame(p:any):CurveChainFrame {
+  if(!p)throw new Error('曲线链接口骨骼当前姿态不存在');
+  if(axes.some(a=>!Number.isFinite(p.t?.[a])||!Number.isFinite(p.r?.[a])||!Number.isFinite(p.s?.[a])))
+    throw new Error('曲线链接口姿态必须为有限 TRS');
+  // Recording unscaled data is unambiguous; runtime reports animated scale violations.
+  if(axes.some(a=>Math.abs(p.s[a]-1)>1e-5))throw new Error('录制曲线链参考时请将骨骼缩放恢复为 1');
+  return curveFrameFromRotation(axes.map(a=>p.t[a]) as Vec3,axes.map(a=>p.r[a]) as Vec3);
+}
+
+/** Record pivots of existing segments, plus the explicit terminal socket position.
+ * The raw terminal tangents/normal come from the posed segment frames, not from
+ * already calibrated sockets, so interface discrepancies remain measurable. */
+export function recordCurveChainPose(c:CurveChainConfig,geometry:Geometry,bindings:BoneBinding[],poses:Record<string,any>,
+  options:{id:string;name:string;recordedTime:number}):CurveChainReference {
+  const names=new Map(bindings.map(b=>[b.uuid,b.name]));
+  const get=(id:string)=>poseFrame(poses[names.get(id)??'']);
+  if(c.segmentGroupUuids.length<4)throw new Error('曲线链至少需要四个已分段骨骼');
+  const frames=c.segmentGroupUuids.map(get),startParent=get(c.startEndpoint.parentGroupUuid),endParent=get(c.endEndpoint.parentGroupUuid);
+  const end=composeFrame(endParent,endpointFrame(c.endEndpoint));
+  const points=frames.map(f=>f.position).concat([end.position]);
+  const ref=createCurveChainReference();
+  Object.assign(ref,options,{points,segmentFrames:clone(frames),startParentFrame:startParent,endParentFrame:endParent,
+    startFrame:curveChainFrame(points[0],sub(points[1],points[0]),frames[0].normal),
+    endFrame:curveChainFrame(points[points.length-1],sub(points[points.length-1],points[points.length-2]),frames[frames.length-1].normal)});
+  ref.calibration.startFrame=clone(ref.startFrame);ref.calibration.endFrame=clone(ref.endFrame);
+  return ref;
+}
+
+export interface CurveChainEntry {
+  groupUuid:string; config:CurveChainConfig; bones:string[]; parents:(string|undefined)[];
+  startParent:string;endParent:string;scale:number;features:number[][];
+  localPoints:Vec3[][];lengths:number[][];bindLengths:number[];offsets:number[][][];driver:number;
+}
+export interface CurveChainScene {
+  document:PhysicsProjectDocument;geometry:Geometry;bindings:BoneBinding[];
+  chains:CurveChainEntry[];warnings:string[];
+}
+
+/** Bishop frames, with an end-normal twist distributed by arc length. */
+function sectionFrames(points:Vec3[],start:CurveChainFrame,end:CurveChainFrame):CurveChainFrame[] {
+  const tangents=points.slice(1).map((p,i)=>unit(sub(p,points[i]))),normals:Vec3[]=[];
+  let n=orthogonal(tangents[0],start.normal);
+  tangents.forEach((t,i)=>{
+    if(i){
+      const v=cross(tangents[i-1],t),d=dot(tangents[i-1],t);
+      if(d>-.999999)n=add(add(n,cross(v,n)),mul(cross(v,cross(v,n)),1/(1+d)));
+      n=orthogonal(t,n);
+    }
+    normals.push(n);
+  });
+  const last=tangents.length-1,target=orthogonal(tangents[last],end.normal);
+  const twist=Math.atan2(dot(tangents[last],cross(normals[last],target)),dot(normals[last],target));
+  const distances=[0];for(let i=1;i<tangents.length;i++)distances[i]=distances[i-1]+Math.hypot(...sub(points[i],points[i-1]));
+  return tangents.map((t,i)=>{
+    const a=twist*distances[i]/Math.max(1e-9,distances[last]);
+    return curveChainFrame(points[i],t,add(mul(normals[i],Math.cos(a)),mul(cross(t,normals[i]),Math.sin(a))));
+  });
+}
+
+export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geometry,bindings:BoneBinding[]):CurveChainScene {
+  const document=normalizeDocument(input),names=new Map(bindings.map(b=>[b.uuid,b.name]));
+  const bones=new Map(geometry.bones.map(b=>[b.name,b])),byName=new Map(bindings.map(b=>[b.name,b.uuid]));
+  if(new Set(geometry.bones.map(b=>b.name.toLowerCase())).size!==geometry.bones.length)throw new Error('骨骼名称不能重复');
+  if(geometry.bones.some(b=>/['\\\r\n]/.test(b.name)))throw new Error('曲线链查询骨骼名称不能包含引号、反斜杠或换行');
+  const frames=boneFrames(geometry),bindPoses=curveChainBindPoses(geometry),warnings:string[]=[];
+  const groups=Object.values(document.groups).filter(g=>g.curveChain.enabled).sort((a,b)=>a.groupUuid<b.groupUuid?-1:a.groupUuid>b.groupUuid?1:0);
+  const targets=new Set(groups.flatMap(g=>g.curveChain.segmentGroupUuids));
+  const physicsAncestor=(name:string|undefined):boolean=>{
+    while(name){const id=byName.get(name)??'',g=document.groups[id];
+      if(targets.has(id)||g&&(g.rigidBody.enabled||g.cloth.enabled||g.softBody.enabled))return true;
+      name=bones.get(name)?.parent;
+    }return false;
+  };
+  const chains:CurveChainEntry[]=groups.map(g=>{
+    // Bindings are authoritative, including edits made by external callers.
+    // Refresh summaries without ever running joint calibration at runtime.
+    const calibrated=calibrateCurveChain({...g.curveChain,calibrationMode:'explicit'});
+    const c=calibrated.config;c.calibrationMode=g.curveChain.calibrationMode;
+    warnings.push(...calibrated.warnings.map(w=>`${g.groupUuid}：${w}`));
+    if(c.segmentGroupUuids.length<4||!c.references.length)throw new Error(`${g.groupUuid}：曲线链需要至少四段和 1–2 个参考姿态`);
+    const getName=(id:string)=>{const name=names.get(id);if(!name||!bones.has(name))throw new Error(`${id}：曲线链骨骼不存在`);return name;};
+    getName(g.groupUuid);
+    const targetBones=c.segmentGroupUuids.map(getName),parents=targetBones.map(n=>bones.get(n)?.parent);
+    const startParent=getName(c.startEndpoint.parentGroupUuid),endParent=getName(c.endEndpoint.parentGroupUuid);
+    if(physicsAncestor(startParent)||physicsAncestor(endParent))throw new Error('曲线链接口首版只支持普通动画骨骼，不能跟随物理骨骼或其后代');
+    if(c.mode==='chain'&&parents.slice(1).some((p,i)=>p!==targetBones[i]))throw new Error('chain 模式必须是有序直接父子链');
+    if(c.mode==='segments'&&parents.some(p=>p!==parents[0]))throw new Error('segments 模式必须是同级独立段');
+    for(let i=0;i<targetBones.length;i++){
+      if(i===0||c.mode==='segments')if(physicsAncestor(parents[i]))throw new Error('曲线链目标不能位于其他物理求解器控制的层级下');
+      // A rigid/deformable descendant is also driven by the target's inherited transform.
+      for(const other of Object.values(document.groups))if(other.rigidBody.enabled||other.cloth.enabled||other.softBody.enabled){
+        let p=names.get(other.groupUuid);while(p){if(p===targetBones[i])throw new Error('曲线链目标与其他物理求解器层级重叠');p=bones.get(p)?.parent;}
+      }
+    }
+    const scale=referenceScale(c),features=c.references.map(r=>curveChainFeature(r.calibration.startFrame,r.calibration.endFrame,scale));
+    if(features.length===2&&features[0].reduce((s,v,i)=>s+(v-features[1][i])**2,0)<1e-12)
+      warnings.push(`${g.groupUuid}：双参考特征退化/重复，确定性使用第一参考`);
+    const localPoints=c.references.map(r=>r.points.map(p=>localPoint(r.startFrame,p)));
+    const lengths=c.references.map(r=>r.points.slice(1).map((p,i)=>Math.hypot(...sub(p,r.points[i]))));
+    // Geometry-to-section offsets belong to the *binding* shape, never to the
+    // first animated reference. Otherwise recording a posed/bent chain would
+    // restore its centers but incorrectly render every segment in bind rotation.
+    let bindStart=composeFrame(poseFrame(bindPoses[startParent]),endpointFrame(c.startEndpoint));
+    let bindEnd=composeFrame(poseFrame(bindPoses[endParent]),endpointFrame(c.endEndpoint));
+    const recorded=c.references[0];
+    if(recorded.segmentFrames.length){
+      const first=poseFrame(bindPoses[targetBones[0]]),last=poseFrame(bindPoses[targetBones[targetBones.length-1]]);
+      bindStart=composeFrame(first,relativeFrame(recorded.segmentFrames[0],recorded.startFrame));
+      bindEnd=composeFrame(last,relativeFrame(recorded.segmentFrames[recorded.segmentFrames.length-1],recorded.endFrame));
+    }
+    const bindPoints=targetBones.map(name=>toWorld(frames.get(name),bones.get(name)?.pivot??[0,0,0]) as Vec3).concat([bindEnd.position]);
+    const bindLengths=bindPoints.slice(1).map((p,i)=>Math.hypot(...sub(p,bindPoints[i])));
+    if(bindLengths.some(l=>l<1e-6))throw new Error('曲线链绑定姿态的段 pivot 必须沿中心线有序分开，末端接口不能与末段 pivot 重合');
+    const sections=sectionFrames(bindPoints,bindStart,bindEnd);
+    const offsets=targetBones.map((name,i)=>{
+      const q=frames.get(name).q;
+      return [[1,0,0],[0,1,0],[0,0,1]].map(a=>localVector(sections[i],rotate(q,a)));
+    });
+    return {groupUuid:g.groupUuid,config:c,bones:targetBones,parents,startParent,endParent,scale,features,localPoints,lengths,bindLengths,offsets,driver:0};
+  });
+  const drivers=new Map<string,number>();
+  chains.forEach((chain,i)=>{
+    const key=chain.config.driveGroup;
+    if(key&&!drivers.has(key))drivers.set(key,i);
+    chain.driver=key?drivers.get(key)!:i;
+    const driver=chains[chain.driver];
+    if(driver.config.references.length!==chain.config.references.length||
+      driver.config.references.some((r,j)=>Math.abs(r.recordedTime-chain.config.references[j].recordedTime)>1e-6))
+      throw new Error(`driveGroup ${key} 的参考数量/录制时间必须按相同姿态顺序对齐`);
+  });
+  return {document,geometry,bindings,chains,warnings};
+}
+
+// Dense authoring-time inverse of I + k D'D. Only its boundary-to-free response
+// is emitted, so runtime correction is O(N), not an iterative temporal filter.
+function correctionMatrix(lengths:number[],retention:number):number[][] {
+  const count=lengths.length+1,fixed=[0,1,count-2,count-1],free=Array.from({length:count-4},(_,i)=>i+2);
+  const m=Array.from({length:count},(_,i)=>Array.from({length:count},(_,j)=>i===j?1:0 as number));
+  const mean=lengths.reduce((s,l)=>s+l,0)/lengths.length;
+  for(let i=1;i<count-1;i++){
+    const row=[mean/lengths[i-1],-mean/lengths[i-1]-mean/lengths[i],mean/lengths[i]];
+    for(let a=0;a<3;a++)for(let b=0;b<3;b++)m[i-1+a][i-1+b]+=4*retention*row[a]*row[b];
+  }
+  const a=free.map(i=>[...free.map(j=>m[i][j]),...fixed.map(j=>-m[i][j])]);
+  for(let i=0;i<free.length;i++){
+    const d=a[i][i];a[i]=a[i].map(v=>v/d);
+    for(let j=0;j<free.length;j++)if(i!==j){const v=a[j][i];a[j]=a[j].map((n,k)=>n-v*a[i][k]);}
+  }
+  return Array.from({length:count},(_,i)=>fixed.includes(i)?fixed.map(j=>+(i===j)):a[i-2].slice(free.length));
+}
+
+const num=(n:number)=>String(Math.abs(n)<1e-14?0:Number(n.toPrecision(14)));
+const flatten=(nodes:any):any[]=>[nodes].flat(Infinity);
+const setVec=(p:string,v:(number|string)[])=>axes.map((a,i)=>A(p+a,v[i]));
+const copyVec=(p:string,q:string)=>setVec(p,axes.map(a=>q+a));
+const diff=(p:string,a:string,b:string)=>setVec(p,axes.map(k=>`${a}${k}-${b}${k}`));
+const norm=(p:string)=>`math.sqrt(${dotExpr(p,p)})`;
+const unitExpr=(p:string)=>[A('t.ccnorm',`math.max(${norm(p)},0.000000000001)`),setVec(p,axes.map(a=>`${p}${a}/t.ccnorm`))];
+const mget=(p:string,row:number,col:number)=>`${p}m${row}${col}`;
+const transform=(out:string,m:string,v:string,transpose=false)=>setVec(out,axes.map((_,i)=>
+  axes.map((a,j)=>`${mget(m,transpose?j:i,transpose?i:j)}*${v}${a}`).join('+')));
+function frameNodes(name:string,p:string) {
+  return [A('t.cb',`q.bone_orientation_trs('${name.toLowerCase()}')`),
+    setVec(p+'p',axes.map(a=>`t.cb.t.${a}`)),setVec(p+'s',axes.map(a=>`t.cb.s.${a}`)),
+    A('t.ca','math.cos(t.cb.r.x)'),A('t.sa','-math.sin(t.cb.r.x)'),
+    A('t.cc','math.cos(t.cb.r.z)'),A('t.sc','-math.sin(t.cb.r.z)'),
+    A('t.sb','math.sin(t.cb.r.y)'),A('t.cy','math.cos(t.cb.r.y)'),
+    [['t.cc*t.cy','t.cc*t.sb*t.sa-t.sc*t.ca','t.cc*t.sb*t.ca+t.sc*t.sa'],
+      ['t.sc*t.cy','t.sc*t.sb*t.sa+t.cc*t.ca','t.sc*t.sb*t.ca-t.cc*t.sa'],
+      ['-t.sb','t.cy*t.sa','t.cy*t.ca']].map((r,i)=>r.map((v,j)=>A(mget(p,i,j),v)))];
+}
+function endpointNodes(e:CurveChainEndpoint,parent:string,p:string) {
+  const frame=endpointFrame(e);
+  return [setVec('t.ep',e.position.map((v,i)=>`${num(v)}*${parent}s${axes[i]}`)),transform(p+'p',parent,'t.ep'),
+    setVec(p+'p',axes.map(a=>`${p}p${a}+${parent}p${a}`)),
+    basis(frame).map((axis,j)=>[setVec('t.ea',axis.map(num)),transform('t.eo',parent,'t.ea'),
+      axes.map((a,i)=>A(mget(p,i,j),'t.eo'+a))])];
+}
+function orthogonalNodes(out:string,t:string,n:string):any[] {
+  return [A('t.cdot',dotExpr(t,n)),setVec(out,axes.map(a=>`${n}${a}-${t}${a}*t.cdot`)),
+    If(`${dotExpr(out,out)}<0.000000000001`,[
+      setVec('t.fallback',[`math.abs(${t}x)<0.8?1:0`,0,`math.abs(${t}x)<0.8?0:1`]),crossExpr(out,t,'t.fallback')]),
+    unitExpr(out)];
+}
+
+function chainKernel(chain:CurveChainEntry,index:number) {
+  const c=chain.config,b=`v.cc${index}_`,d=`v.cc${chain.driver}_`,N=chain.bones.length,point=(i:number)=>`${b}p${i}_`;
+  const nodes:any[]=[];
+  const features=chain.features,degenerate=features.length===2&&features[0].reduce((s,v,j)=>s+(v-features[1][j])**2,0)<1e-12;
+  if(chain.driver===index){
+    if(features.length===1||degenerate)nodes.push(A(b+'weight',0));
+    else{
+      for(let r=0;r<2;r++)nodes.push(A(b+'distance'+r,features[r].map((v,j)=>`(${b}f${j}-(${num(v)}))*(${b}f${j}-(${num(v)}))`).join('+')));
+      nodes.push(A(b+'weight',`${b}distance0/math.max(${b}distance0+${b}distance1,0.000000000001)`));
+    }
+  }else nodes.push(A(b+'weight',d+'weight'));
+  // Relative features, not clocks, control reuse. Very small changes are not
+  // swallowed by a visual-motion threshold. Weight is part of follower keys.
+  const changed=Array.from({length:12},(_,j)=>`(${b}f${j}-${b}old${j})*(${b}f${j}-${b}old${j})`).join('+');
+  nodes.push(A(b+'hit',`${b}ready&&(${changed})<0.00000000000000000001&&${b}weight==${b}oldweight`));
+  const solve:any[]=[A(b+'solves',`${b}solves+1`),A(b+'ready',1),A(b+'oldweight',b+'weight'),
+    Array.from({length:12},(_,j)=>A(b+'old'+j,b+'f'+j)),A(b+'flip',0)];
+  const blend=(a:number,bv:number)=>`math.lerp(${num(a)},${num(bv)},${b}weight)`;
+  for(let i=0;i<=N;i++)solve.push(setVec(point(i),axes.map((_,j)=>blend(chain.localPoints[0][i][j],(chain.localPoints[1]??chain.localPoints[0])[i][j]))));
+  for(let i=0;i<N;i++)solve.push(A(b+'len'+i,blend(chain.lengths[0][i],(chain.lengths[1]??chain.lengths[0])[i])));
+  const fixed=[0,1,N-1,N],targets=[['0','0','0'],['0',num(c.startEndpoint.fixedLength),'0'],
+    axes.map((_,j)=>`${b}f${j}*${num(chain.scale)}-${b}f${6+j}*${num(c.endEndpoint.fixedLength)}`),
+    axes.map((_,j)=>`${b}f${j}*${num(chain.scale)}`)];
+  fixed.forEach((id,k)=>solve.push(setVec(`${b}delta${k}_`,axes.map((a,j)=>`(${targets[k][j]})-${point(id)}${a}`))));
+  const correction=correctionMatrix(chain.lengths[0],c.shapeRetention);
+  for(let i=0;i<=N;i++)solve.push(setVec(point(i),axes.map(a=>`${point(i)}${a}+(${correction[i].map((v,k)=>`${num(v)}*${b}delta${k}_${a}`).join('+')})`)));
+  // Assign boundaries exactly after the correction, including zero-retention.
+  fixed.forEach((id,k)=>solve.push(setVec(point(id),targets[k])));
+  const movable=(i:number)=>fixed.includes(i)?0:1;
+  const lengths:any[]=[];
+  for(let i=0;i<N;i++){
+    const wa=movable(i),wb=movable(i+1);if(!wa&&!wb)continue;
+    lengths.push(diff('t.cd',point(i+1),point(i)),A('t.cl',norm('t.cd')),
+      If('t.cl<0.000000001',[setVec('t.cd',[0,1e-9,0]),A('t.cl',1e-9)]),
+      A('t.correction',`(t.cl-math.clamp(t.cl,${b}len${i}*${num(c.minStretch)},${b}len${i}*${num(c.maxStretch)}))/math.max(t.cl,0.000000001)/${wa+wb}`),
+      wa?setVec(point(i),axes.map(a=>`${point(i)}${a}+t.cd${a}*t.correction`)):[],
+      wb?setVec(point(i+1),axes.map(a=>`${point(i+1)}${a}-t.cd${a}*t.correction`)):[]);
+  }
+  const bends:any[]=[];
+  const cosine=num(Math.cos(c.maxBendAngle*Math.PI/180));
+  for(let i=1;i<N;i++){
+    const ids=[i-1,i,i+1],w=ids.map(movable);
+    bends.push(diff('t.cu',point(i),point(i-1)),diff('t.cv',point(i+1),point(i)),
+      A('t.cul',`math.max(${norm('t.cu')},0.000000001)`),A('t.cvl',`math.max(${norm('t.cv')},0.000000001)`),
+      setVec('t.cu',axes.map(a=>`t.cu${a}/t.cul`)),setVec('t.cv',axes.map(a=>`t.cv${a}/t.cvl`)),
+      A('t.cos',`math.clamp(${dotExpr('t.cu','t.cv')},-1,1)`),
+      If(`t.cos<${cosine}`,[
+        setVec('t.ga',axes.map(a=>`-(t.cv${a}-t.cu${a}*t.cos)/t.cul`)),
+        setVec('t.gc',axes.map(a=>`(t.cu${a}-t.cv${a}*t.cos)/t.cvl`)),
+        setVec('t.gb',axes.map(a=>`-t.ga${a}-t.gc${a}`)),
+        A('t.den',`${w[0]}*(${dotExpr('t.ga','t.ga')})+${w[1]}*(${dotExpr('t.gb','t.gb')})+${w[2]}*(${dotExpr('t.gc','t.gc')})`),
+        If('t.den>0.000000000001',[
+          A('t.lambda',`math.min((${cosine}-t.cos)/t.den,math.min(t.cul,t.cvl)*math.min(t.cul,t.cvl)*0.25)`),
+          ids.map((id,k)=>w[k]?setVec(point(id),axes.map(a=>`${point(id)}${a}+t.g${['a','b','c'][k]}${a}*t.lambda`)):[])
+        ],[A(b+'flip',1),w[1]?A(point(i)+'x',`${point(i)}x+0.000001`):[]])
+      ]));
+  }
+  const iterations={low:24,medium:64,high:128}[c.quality];
+  solve.push(Loop(iterations,[lengths,bends]));
+  // Residuals refer to the actual final output, without excluding fixed edges.
+  solve.push(A(b+'lengthResidual',0),A(b+'bendResidual',0));
+  for(let i=0;i<N;i++){
+    solve.push(diff(`${b}t${i}_`,point(i+1),point(i)),A(b+'actual'+i,norm(`${b}t${i}_`)),
+      A(b+'lengthResidual',`math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`),
+      unitExpr(`${b}t${i}_`));
+    if(i)solve.push(A('t.cangle',`math.acos(math.clamp(${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)},-1,1))`),
+      A(b+'bendResidual',`math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
+      If('t.cangle>179.9',A(b+'flip',1)));
+  }
+  solve.push(diff('t.cspan',point(N-1),point(1)),
+    A(b+'unreachable',[
+      `math.sqrt(${[0,1,2].map(j=>`${b}f${j}*${b}f${j}`).join('+')})*${num(chain.scale)}>(${Array.from({length:N},(_,i)=>b+'len'+i).join('+')})*${num(c.maxStretch)}+0.000001`,
+      `${norm('t.cspan')}>(${Array.from({length:N-2},(_,i)=>b+'len'+(i+1)).join('+')})*${num(c.maxStretch)}+0.000001`,
+      ...[0,N-1].flatMap(i=>[`${b}actual${i}<${b}len${i}*${num(c.minStretch)}-0.000001`,`${b}actual${i}>${b}len${i}*${num(c.maxStretch)}+0.000001`])
+    ].join('||')));
+  // Parallel transport in the start frame, with deterministic antiparallel branch.
+  solve.push(setVec('t.cn',[1,0,0]),orthogonalNodes(`${b}n0_`,`${b}t0_`,'t.cn'),A(b+'arc0',0));
+  for(let i=1;i<N;i++){
+    const prev=`${b}t${i-1}_`,t=`${b}t${i}_`,normal=`${b}n${i}_`,old=`${b}n${i-1}_`;
+    solve.push(crossExpr('t.cv',prev,t),A('t.ccos',dotExpr(prev,t)),copyVec(normal,old),
+      If('t.ccos> -0.999999',[
+        crossExpr('t.cvn','t.cv',old),crossExpr('t.cv2','t.cv','t.cvn'),
+        setVec(normal,axes.map(a=>`${old}${a}+t.cvn${a}+t.cv2${a}/(1+t.ccos)`))
+      ],A(b+'flip',1)),orthogonalNodes(normal,t,normal),
+      A(b+'arc'+i,`${b}arc${i-1}+${b}actual${i-1}`));
+  }
+  solve.push(setVec('t.cend',[3,4,5].map(j=>b+'f'+j)),orthogonalNodes('t.cend',`${b}t${N-1}_`,'t.cend'),
+    crossExpr('t.ctwist',`${b}n${N-1}_`,'t.cend'),
+    A(b+'twist',`math.atan2(${dotExpr(`${b}t${N-1}_`,'t.ctwist')},${dotExpr(`${b}n${N-1}_`,'t.cend')})`),
+    If(`math.abs(${b}twist)>179.9`,A(b+'flip',1)));
+  for(let i=0;i<N;i++){
+    const t=`${b}t${i}_`,n=`${b}n${i}_`;
+    solve.push(A('t.cangle',`${b}twist*${b}arc${i}/math.max(${b}arc${N-1},0.000000001)`),
+      crossExpr('t.ctn',t,n),setVec(n,axes.map(a=>`${n}${a}*math.cos(t.cangle)+t.ctn${a}*math.sin(t.cangle)`)),
+      crossExpr(`${b}z${i}_`,n,t));
+  }
+  solve.push(A(b+'endpointResidual',0));
+  fixed.forEach((id,k)=>solve.push(setVec('t.cerror',axes.map((a,j)=>`${point(id)}${a}-(${targets[k][j]})`)),
+    A(b+'endpointResidual',`math.max(${b}endpointResidual,${norm('t.cerror')})`)));
+  solve.push(A(b+'sectionResidual',`math.max(math.acos(math.clamp(${b}n0_x,-1,1)),math.acos(math.clamp(${dotExpr(`${b}n${N-1}_`,'t.cend')},-1,1)))`),
+    If(`${b}f7< -0.999999`,A(b+'flip',1)));
+  nodes.push(If('!'+b+'hit',solve));
+  return nodes;
+}
+
+/** AST is split into bounded carriers; cross-carrier values are always v.*.
+ * Bone channel reads are pure variable reads and can occur in any order. */
+export function compileCurveChainScene(scene:CurveChainScene,id:string,reservedNames:string[]=[],variablePrefix='') {
+  const nodes:any[]=[],channels:Record<string,any>={},bones=new Map(scene.geometry.bones.map(b=>[b.name,b]));
+  const queryNames=[...new Set(scene.chains.flatMap(c=>[c.startParent,c.endParent,...c.parents.filter((p):p is string=>!!p&&!c.bones.includes(p))]))];
+  const query=new Map(queryNames.map((n,i)=>[n,`v.ccquery${i}_`]));
+  queryNames.forEach(name=>nodes.push(frameNodes(name,query.get(name)!)));
+  scene.chains.forEach((chain,i)=>{
+    const b=`v.cc${i}_`,c=chain.config;
+    nodes.push(endpointNodes(c.startEndpoint,query.get(chain.startParent)!,b+'start'),
+      endpointNodes(c.endEndpoint,query.get(chain.endParent)!,b+'end'),
+      diff('t.cdiff',b+'endp',b+'startp'),transform('t.crel',b+'start','t.cdiff',true),
+      axes.map((a,j)=>A(b+'f'+j,`t.crel${a}/${num(chain.scale)}`)));
+    for(let k=0;k<3;k++)nodes.push(setVec('t.caxis',axes.map((_,j)=>mget(b+'end',j,k))),transform('t.crel',b+'start','t.caxis',true),
+      axes.map((a,j)=>A(b+'f'+(3+k*3+j),'t.crel'+a)));
+    nodes.push(A(b+'scaleError',[chain.startParent,chain.endParent,...chain.parents.filter((p):p is string=>!!p&&query.has(p))]
+      .flatMap(p=>axes.map(a=>`math.abs(${query.get(p)}s${a}-1)>0.00001`)).join('||')));
+  });
+  scene.chains.forEach((chain,i)=>nodes.push(chainKernel(chain,i)));
+  scene.chains.forEach((chain,index)=>{
+    const b=`v.cc${index}_`,N=chain.bones.length;
+    for(let i=0;i<N;i++){
+      const out=`${b}out${i}_`,world=`${b}world${i}_`,bone=bones.get(chain.bones[i])!;
+      nodes.push(transform(world+'p',b+'start',`${b}p${i}_`),setVec(world+'p',axes.map(a=>`${world}p${a}+${b}startp${a}`)));
+      for(let col=0;col<3;col++){
+        nodes.push(setVec('t.clocal',axes.map(a=>[`${b}n${i}_`,`${b}t${i}_`,`${b}z${i}_`].map((v,j)=>`${v}${a}*${num(chain.offsets[i][col][j])}`).join('+'))),
+          transform('t.cworld',b+'start','t.clocal'),axes.map((a,j)=>A(mget(world,j,col),'t.cworld'+a)));
+      }
+      const parentName=chain.parents[i],parentIndex=parentName?chain.bones.indexOf(parentName):-1;
+      const parent=parentIndex>=0?`${b}world${parentIndex}_`:parentName?query.get(parentName):undefined;
+      if(parent){
+        nodes.push(diff('t.cdiff',world+'p',parent+'p'),transform(out+'p',parent,'t.cdiff',true));
+        // External scale is reported; still make the best attainable local TRS.
+        if(parentIndex<0)nodes.push(setVec(out+'p',axes.map(a=>`${out}p${a}/math.max(math.abs(${parent}s${a}),0.000001)`)));
+        const pivot=bones.get(parentName!)?.pivot??[0,0,0];
+        nodes.push(setVec(out+'p',axes.map((a,j)=>`${out}p${a}-(${num((bone.pivot??[0,0,0])[j]-pivot[j])})`)));
+        for(let col=0;col<3;col++)nodes.push(setVec('t.caxis',axes.map((_,j)=>mget(world,j,col))),
+          transform('t.clocal',parent,'t.caxis',true),axes.map((a,j)=>A(mget(out,j,col),'t.clocal'+a)));
+      }else nodes.push(setVec(out+'p',axes.map((a,j)=>`${world}p${a}-(${num((bone.pivot??[0,0,0])[j])})`)),
+        axes.map((_,r)=>axes.map((_,col)=>A(mget(out,r,col),mget(world,r,col)))));
+      nodes.push(A(out+'ry',`math.asin(math.clamp(-${mget(out,2,0)},-1,1))`),
+        If(`math.abs(${mget(out,2,0)})<0.9999999`,[
+          A(out+'rx',`-math.atan2(${mget(out,2,1)},${mget(out,2,2)})`),
+          A(out+'rz',`-math.atan2(${mget(out,1,0)},${mget(out,0,0)})`)
+        ],[A(out+'rx',0),A(out+'rz',`-math.atan2(-${mget(out,0,1)},${mget(out,1,1)})`)]),
+        setVec(out+'r',axes.map((a,j)=>`${out}r${a}-(${num((bone.rotation??[0,0,0])[j])})`)));
+      // A serial chain never receives non-uniform scale. Flat pieces may scale
+      // only on their longitudinal local axis if that axis is unambiguous.
+      const tangent=chain.offsets[i].map(col=>col[1]),longAxis=tangent.findIndex(v=>Math.abs(v)>.999999);
+      const scales=axes.map((_,j)=>chain.config.mode==='segments'&&longAxis===j
+        ?`${b}actual${i}/${num(chain.bindLengths[i])}`:1);
+      channels[bone.name]={position:axes.map(a=>out+'p'+a),rotation:axes.map(a=>out+'r'+a),scale:scales};
+    }
+  });
+  const flat=flatten(nodes),written=new Set<string>();
+  const visit=(ns:any[])=>ns.forEach(n=>{if(n.kind==='set'&&n.name.startsWith('v.'))written.add(n.name);
+    else if(n.kind==='if'){visit(n.yes);visit(n.no);}else if(n.kind==='loop')visit(n.body);});
+  visit(flat);
+  const namespace=minifier({frequencyText:emit(flat),reservedNames,externalNames:[],variablePrefix});
+  const source=(ns:any[],target='molang')=>target==='molang'?namespace(emit(ns)):emit(ns,target);
+  const chunks=splitStatements(flat,source,{limit:63000,target:60000,prefix:'curve'});
+  chunks.forEach(visit);
+  const initial=[...written].map(name=>A(name,0));
+  const initializeChunks=splitStatements(initial,source,{limit:63000,target:60000,prefix:'curveinit'});
+  const computeAnimations:Record<string,any>={},computeOrder:string[]=[],definitions=new Map<string,string>(),texts=new Map<any,string>();
+  const frameSources=chunks.map((chunk:any[],i:number)=>{
+    if(!texts.has(chunk))texts.set(chunk,source(chunk)+'return 0;');
+    const text=texts.get(chunk)!;
+    let name=definitions.get(text);
+    if(!name){name=`animation.simple_physics.${id}.curve.${definitions.size}`;definitions.set(text,name);
+      computeAnimations[name]={loop:true,animation_length:1,anim_time_update:text};}
+    computeOrder.push(name);return text;
+  });
+  const animation=(target='molang')=>({loop:true,override_previous_animation:true,bones:Object.fromEntries(Object.entries(channels).map(([name,c])=>
+    [name,Object.fromEntries(Object.entries(c).map(([channel,v])=>[channel,(v as any[]).map(value=>typeof value==='string'&&target==='molang'?namespace(value):value)]))]))});
+  return {initialize:initializeChunks.flat(),initializeSources:initializeChunks.map((n:any[])=>source(n)),frameChunks:chunks,
+    frameSources,preAnimationSources:[],computeAnimations,computeOrder,animation,rawChannels:channels,names:namespace.roots,source};
+}
+
+export function simulateCurveChainScene(scene:CurveChainScene,poses:Record<string,any>,program=compileCurveChainScene(scene,'preview')) {
+  const compile=executor({indexed:true}),byName=new Map<string,any>();
+  const setPoses=(next:Record<string,any>)=>{byName.clear();for(const [name,pose]of Object.entries(next))byName.set(name.toLowerCase(),pose);};
+  setPoses(poses);
+  const scope={v:{} as Record<string,any>,t:{},q:{life_time:0,delta_time:0,bone_orientation_trs:(name:string)=>byName.get(name)},c:{},math:testMath};
+  const init=compile(program.initialize),runners=new Map<any,any>();
+  const steps=program.frameChunks.map((ns:any[])=>{
+    if(!runners.has(ns))runners.set(ns,compile(ns));
+    return runners.get(ns);
+  });
+  const channels=Object.entries(program.rawChannels).map(([bone,c]:[string,any])=>({bone,
+    channels:Object.fromEntries(Object.entries(c).map(([key,values])=>[key,(values as any[]).map(v=>compile([A('v.ccread',v)]))]))}));
+  compile.prepare(scope);
+  const step=(dt=0)=>{scope.q.delta_time=dt;scope.q.life_time+=dt;for(const run of steps){compile.resetTemps(scope);run(scope);}};
+  const reset=()=>{compile.resetTemps(scope);init(scope);scope.q.life_time=0;step(0);};
+  const diagnostics=():CurveChainDiagnostics[]=>scene.chains.map((chain,i)=>{
+    const b=`cc${i}_`,v=scope.v,warnings:string[]=[];
+    const lengthResidual=v[b+'lengthResidual'],bendResidual=v[b+'bendResidual'],extremeFlip=!!v[b+'flip'];
+    const driver=scene.chains[chain.driver];
+    const degenerateReferences=driver.features.length===2&&driver.features[0].reduce((s,n,j)=>s+(n-driver.features[1][j])**2,0)<1e-12;
+    if(lengthResidual>1e-5)warnings.push(`长度约束残差 ${lengthResidual.toFixed(6)} 模型单位`);
+    if(bendResidual>1e-3)warnings.push(`弯角约束残差 ${bendResidual.toFixed(4)}°`);
+    if(v[b+'unreachable'])warnings.push('固定端部与长度范围不相容：不可达，保留固定接口并报告残差');
+    if(extremeFlip)warnings.push('极端翻转：截面角可能发生分支切换');
+    if(degenerateReferences)warnings.push('双参考特征退化/重复：使用第一参考');
+    if(v[b+'scaleError'])warnings.push('接口/父骨骼缩放不是 1；首版不支持缩放接口');
+    return {groupUuid:chain.groupUuid,lengthResidual,bendResidual,endpointResidual:v[b+'endpointResidual'],sectionResidual:v[b+'sectionResidual'],
+      unreachable:!!v[b+'unreachable'],extremeFlip,degenerateReferences,unsupportedScale:!!v[b+'scaleError'],
+      weight:v[b+'weight'],cacheHit:!!v[b+'hit'],solves:v[b+'solves'],warnings};
+  });
+  reset();
+  return {scope,step,setPoses,reset,diagnostics,
+    points:(index=0):Vec3[]=>Array.from({length:scene.chains[index].bones.length+1},(_,i)=>axes.map(a=>scope.v[`cc${index}_p${i}_${a}`]) as Vec3),
+    transforms:()=>channels.map(({bone,channels})=>({bone,...Object.fromEntries(Object.entries(channels).map(([key,runs])=>[key,
+      (runs as any[]).map(run=>{compile.resetTemps(scope);run(scope);return scope.v.ccread;})]))})) as Array<{bone:string;position:number[];rotation:number[];scale:number[]}>,
+    snapshot:():SimulationSnapshot=>({variables:structuredClone({...scope.v}),time:scope.q.life_time}),
+    restore:(saved:SimulationSnapshot)=>{for(const key of Object.keys(scope.v))scope.v[key]=saved.variables[key]??0;
+      scope.q.life_time=saved.time;scope.q.delta_time=0;compile.resetTemps(scope);}
+  };
+}
+
+/** Pure arbitrary-time sampling: no integration from zero and no frame-rate state. */
+export function bakeCurveChain(scene:CurveChainScene,poseAt:(time:number)=>Record<string,any>,options:BakeOptions) {
+  const simulation=simulateCurveChainScene(scene,poseAt(0)),samples=[],diagnostics:CurveChainDiagnostics[]=[];
+  const count=Math.ceil(options.duration*options.fps);
+  for(let i=0;i<=count;i++){
+    const time=Math.min(options.duration,i/options.fps);
+    simulation.setPoses(poseAt(time));simulation.step(0);
+    samples.push({time,bones:simulation.transforms()});diagnostics.push(...simulation.diagnostics());
+  }
+  return {...bakeSamples(scene.geometry,samples,options),physicsBones:scene.chains.flatMap(c=>c.bones),diagnostics};
+}

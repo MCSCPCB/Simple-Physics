@@ -20,6 +20,8 @@ export interface Geometry {
   bones: Array<{ name: string; parent?: string; pivot?: number[]; rotation?: number[]; cubes?: any[]; [key: string]: any }>;
 }
 export interface RigidScene {
+  curveChains?: import('./curve-chain').CurveChainScene;
+  curveOnly?: boolean;
   document: PhysicsProjectDocument;
   geometry: Geometry;
   config: any;

@@ -4,7 +4,78 @@ export type Vec3 = [number, number, number];
 // 物理组件类型（挂载在 Blockbench 的组 Group 上）
 // ============================================================================
 
-export type GroupPhysicsComponentType = 'rigid_body' | 'cloth' | 'soft_body' | 'collision';
+export type GroupPhysicsComponentType = 'rigid_body' | 'cloth' | 'soft_body' | 'collision' | 'curve_chain';
+
+/** Model coordinates, right handed: X = normal, Y = tangent, Z = binormal.
+ * Endpoint rotations use Bedrock Euler degrees, Rz(-z) Ry(y) Rx(-x). */
+export interface CurveChainFrame {
+  position: Vec3;
+  tangent: Vec3;
+  normal: Vec3;
+  binormal: Vec3;
+}
+export interface CurveChainEndpoint {
+  parentGroupUuid: string;
+  /** Offset from the parent's pivot in its unscaled binding frame. */
+  position: Vec3;
+  rotation: Vec3;
+  fixedLength: number;
+}
+export interface CurveChainCalibrationError {
+  position: number;
+  tangentAngle: number;
+  normalAngle: number;
+}
+export interface CurveChainReference {
+  id: string;
+  name: string;
+  recordedTime: number;
+  /** Unmodified recorded model-space centerline, segment count + 1 points. */
+  points: Vec3[];
+  /** Posed target-bone frames at recording, for geometry-to-centerline binding.
+   * Empty is allowed for programmatically authored centerline-only references. */
+  segmentFrames: CurveChainFrame[];
+  startFrame: CurveChainFrame;
+  endFrame: CurveChainFrame;
+  startParentFrame: CurveChainFrame;
+  endParentFrame: CurveChainFrame;
+  calibration: {
+    startFrame: CurveChainFrame;
+    endFrame: CurveChainFrame;
+    startError: CurveChainCalibrationError;
+    endError: CurveChainCalibrationError;
+  };
+}
+export interface CurveChainConfig {
+  enabled: boolean;
+  mode: 'chain' | 'segments';
+  segmentGroupUuids: string[];
+  driveGroup: string;
+  startEndpoint: CurveChainEndpoint;
+  endEndpoint: CurveChainEndpoint;
+  shapeRetention: number;
+  minStretch: number;
+  maxStretch: number;
+  maxBendAngle: number;
+  quality: 'low' | 'medium' | 'high';
+  references: CurveChainReference[];
+  calibrationMode: 'joint' | 'explicit';
+}
+export interface CurveChainDiagnostics {
+  groupUuid: string;
+  lengthResidual: number;
+  bendResidual: number;
+  endpointResidual: number;
+  sectionResidual: number;
+  unreachable: boolean;
+  extremeFlip: boolean;
+  degenerateReferences: boolean;
+  unsupportedScale: boolean;
+  weight: number;
+  cacheHit: boolean;
+  solves: number;
+  warnings: string[];
+}
 
 /** 刚体类型（对照 Blender：主动 / 被动） */
 export type RigidBodyType = 'active' | 'passive';
@@ -221,6 +292,7 @@ export interface FieldWeights {
 /** 单个 Group（骨骼组）挂载的全部物理组件集合 */
 export interface GroupPhysicsData {
   groupUuid: string;
+  curveChain: CurveChainConfig;
   rigidBody: RigidBodyConfig;
   cloth: ClothConfig;
   softBody: SoftBodyConfig;

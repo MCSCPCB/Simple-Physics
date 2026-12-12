@@ -254,6 +254,7 @@ function registerPluginRuntime(): void {
       onUnselect() {
         detachContextMenu();
         detachObjectToolPointer();
+        physicsStore.selectCurveChainEndpoint(null);
         physicsStore.stopPointEdit();
         if (typeof document !== 'undefined' && document.body) {
           document.body.classList.remove('sp_physics_mode');
@@ -714,10 +715,12 @@ function registerPluginRuntime(): void {
   track(Blockbench.on('finished_edit', () => refreshSelection(false)));
   track(Blockbench.on('undo', () => refreshSelection(false)));
   track(Blockbench.on('redo', () => refreshSelection(false)));
+  track(Blockbench.on('display_animation_frame', () => previewRuntime?.onNativeFrame()));
   track(Blockbench.on('unselect_project', () => {
+    physicsStore.selectCurveChainEndpoint(null);
     physicsStore.stopPointEdit();
     physicsStore.resetPreview();
-    previewRuntime?.onSelectionChange();
+    getPhysicsPreviewHook().onUnmount('main_viewport');
   }));
   track(Blockbench.on('select_no_project', syncWithoutProject));
   track(Blockbench.on('create_undo_save', ({ save }) => {
@@ -729,8 +732,12 @@ function registerPluginRuntime(): void {
   }));
 
   const syncAll = () => {
+    physicsStore.selectCurveChainEndpoint(null);
     physicsStore.syncFromBlockbenchProject();
-    previewRuntime?.onSelectionChange();
+    if (typeof Modes !== 'undefined' && Modes.id === PHYSICS_MODE_ID && isSupportedProject()) {
+      getPhysicsPreviewHook().onMount({target:'main_viewport',container:null,
+        display:{...physicsStore.state.preview.display},document:physicsStore.getDocumentSnapshot()});
+    } else previewRuntime?.onSelectionChange();
     updateInterfacePanels();
     MenuBar.update();
   };
@@ -786,6 +793,7 @@ function registerPluginRuntime(): void {
 }
 
 function disposePluginRuntime(): void {
+  physicsStore.selectCurveChainEndpoint(null);
   if (typeof document !== 'undefined' && document.body) {
     document.body.classList.remove('sp_physics_mode');
   }
@@ -844,11 +852,11 @@ BBPlugin.register(PLUGIN_ID, {
   title: PLUGIN_NAME,
   author: 'Simple Physics',
   icon: 'science',
-  description: '为 Bedrock 版实体提供刚体、布料与软体物理模拟',
+  description: '为 Bedrock 版实体提供刚体、布料、软体与曲线链物理模拟',
   about: [
-    '在物理模式中为 **Bedrock 版实体** 配置刚体、布料、软体、碰撞与力场，随时间线实时预览，支持烘焙动画、录制 GIF 及导出资源包片段。',
+    '在物理模式中为 **Bedrock 版实体** 配置刚体、布料、软体、曲线链、碰撞与力场，随时间线实时预览，支持烘焙动画、录制 GIF 及导出资源包片段。',
     '',
-    '- **物理属性**：选中分组配置刚体、布料、软体与碰撞参数。',
+    '- **物理属性**：选中分组配置刚体、布料、软体、曲线链与碰撞参数。',
     '- **物理对象与世界**：在视口中摆放力场、约束与钉固区域，调整重力与地面。',
     '- **烘焙与导出**：将模拟结果写入动画、导出 GIF，或生成可合入资源包的 JSON 片段。'
   ].join('\n'),

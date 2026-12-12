@@ -6,6 +6,8 @@ export interface PackageExportRequest {
 }
 
 export interface PackageExportResult {
+  warnings?:string[];
+  diagnostics?:import('../types/physics').CurveChainDiagnostics[];
   success: boolean;
   message?: string;
   outputLabel?: string;
