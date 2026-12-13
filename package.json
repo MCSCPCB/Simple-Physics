@@ -4,7 +4,7 @@
   "private": true,
   "description": "Simple Physics - Blockbench 基岩版 Molang 物理插件",
   "scripts": {
-    "test": "node scripts/test.mjs",
+    "test": "node --check dist/simple_physics.js && node -e \"if (require('node:fs').existsSync(process.argv[1])) import(process.argv[1])\" ./scripts/test.mjs",
     "build": "node esbuild.config.mjs",
     "watch": "node esbuild.config.mjs --watch",
     "typecheck": "tsc --noEmit"

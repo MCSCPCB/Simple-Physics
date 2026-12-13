@@ -90,7 +90,7 @@ export class DeformableMesh {
     pinGeometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(scene.points.filter(p=>p.pin>0).length*3),3));
     this.geometries.push(pinGeometry);this.pins=new THREE.Points(pinGeometry,pointMaterial);this.pins.frustumCulled=false;
     const wireGeometry=new THREE.BufferGeometry(),wireMaterial=new THREE.LineBasicMaterial({color:0x68d7ef,depthTest:false,transparent:true,opacity:.55});
-    wireGeometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(scene.links.length*6),3));
+    wireGeometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array((scene.links.length+scene.stitches.length)*6),3));
     this.geometries.push(wireGeometry);this.debugMaterials.push(wireMaterial);
     this.subdivisions=new THREE.LineSegments(wireGeometry,wireMaterial);this.subdivisions.frustumCulled=false;
     root.add(this.container,this.colliders,this.pins,this.subdivisions);
@@ -117,6 +117,12 @@ export class DeformableMesh {
     if(!this.subdivisions.visible)return;
     const lines=this.subdivisions.geometry.getAttribute('position') as THREE.BufferAttribute;
     scene.links.forEach((link,i)=>[link.a,link.b].forEach((id,k)=>lines.setXYZ(i*2+k,-v[`dr${id}x`],v[`dr${id}y`],v[`dr${id}z`])));
+    scene.stitches.forEach(({point,targets},i)=>{
+      const offset=(scene.links.length+i)*2;
+      const end=(axis:string)=>targets.reduce((sum,t)=>sum+t.weight*v[`dr${t.id}${axis}`],0);
+      lines.setXYZ(offset,-v[`dr${point}x`],v[`dr${point}y`],v[`dr${point}z`]);
+      lines.setXYZ(offset+1,-end('x'),end('y'),end('z'));
+    });
     lines.needsUpdate=true;
   }
   dispose() {

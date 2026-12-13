@@ -65,7 +65,7 @@ function showWarnings(items:string[]){
   const warnings=[...new Set(items)];
   if(!warnings.length)return;
   Blockbench.showMessageBox({ title: '物理资源包已导出', icon: 'warning',
-    message: `导出成功，存在 ${warnings.length} 项警告：\n\n${warnings.slice(0, 8).join('\n')}${warnings.length > 8 ? '\n…其余警告见资源包诊断文件。' : ''}` });
+    message: `导出成功，存在 ${warnings.length} 项警告：\n\n${warnings.slice(0, 8).join('\n')}${warnings.length > 8 ? '\n…请在物理属性中查看对应分组。' : ''}` });
 }
 
 export function openPhysicsExportDialog(): void {

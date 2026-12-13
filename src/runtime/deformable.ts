@@ -356,6 +356,20 @@ export function deformableProgram(scene:DeformableScene,handoff=false) {
       ])
     ];
   };
+  // A stitch is a vector constraint P - sum(w_i Q_i) = 0. Unlike several
+  // independent springs this leaves the target edge/face free to deform.
+  const stitches=scene.stitches.map(({owner,point,targets,stiffness})=>{
+    const terms=[{id:point,weight:1},...targets.map(({id,weight})=>({id,weight:-weight}))];
+    const movable=terms.filter(t=>invMass[t.id]!==0);
+    if(!movable.length)return [];
+    const mass=movable.map(t=>`${n(invMass[t.id])}*${n(t.weight*t.weight)}`).join('+');
+    const h=`v.dh${owner}`;
+    const factor=shared(`${h}>0?1/(${mass}+1/(${n(stiffness*100)}*${h}*${h})):0`);
+    return xyz.map(k=>[
+      A('t.stitch',`(${terms.map(t=>`${p(t.id,k)}*(${n(t.weight)})`).join('+')})*${factor}`),
+      movable.map(t=>A(p(t.id,k),`${p(t.id,k)}-t.stitch*${n(invMass[t.id])}*(${n(t.weight)})`))
+    ]);
+  });
   // Matthias Müller's Ten Minute Physics #10: oriented tet volume gradients.
   // This is the scalar Molang adaptation; the reference algorithm is not a cape feature.
   const volumeConstraint=(tet:Tet)=>{
@@ -425,7 +439,8 @@ export function deformableProgram(scene:DeformableScene,handoff=false) {
   const objects=pointCollisionProgram(scene,boneIndex,invMass,attachedSurfaces.map(s=>!!s));
   const surfaces=surfaceCollisionProgram(scene,boneIndex,invMass,attachedSurfaces);
   const solve=ownerOrder.map(i=>[attachedAnchors(i),attachPins(i),If(`v.diteration<${owners[i].iterations}&&v.dh${i}>0`,[
-    links.filter(l=>l.owner===i).map(linkConstraint),tets.filter(t=>t.owner===i).map(volumeConstraint),
+    links.filter(l=>l.owner===i).map(linkConstraint),stitches.filter((_,j)=>scene.stitches[j].owner===i),
+    tets.filter(t=>t.owner===i).map(volumeConstraint),
     points.map((point,j)=>point.owner===i?goals[j]:[]),
     objects[i],
     contacts[i],

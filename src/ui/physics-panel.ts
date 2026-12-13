@@ -465,6 +465,7 @@ const PANEL_TEMPLATE = /* html */ `
       </div>
 
       <template v-if="selectedGroupConfig.cloth.enabled">
+        <div v-if="clothWarning" class="sp_warn_bar" :title="clothWarning"><i class="material-icons">warning</i><span>{{ clothWarning }}</span></div>
         <div :title="hints.preset" class="sp_bar">
           <label :title="hints.preset">预设</label>
           <div class="sp_field">
@@ -498,6 +499,10 @@ const PANEL_TEMPLATE = /* html */ `
           </div>
         </div>
 
+        <div class="sp_bar" title="连接同组布片相接或小幅重叠的边界。关闭后只保留手动连接。">
+          <label>自动缝合</label>
+          <div class="sp_field"><input type="checkbox" v-model="selectedGroupConfig.cloth.autoStitch" @change="onParamChange" /></div>
+        </div>
         <div :title="hints.clothMass" class="sp_bar">
           <label :title="hints.clothMass">顶点质量</label>
           <div class="sp_field">
@@ -948,6 +953,10 @@ export function createPhysicsInspectorPanel(): Panel {
       curvePreset(): string {
         const c = this.curveChain;
         return CURVE_CHAIN_PRESETS.find(p => c && Object.entries(p.values).every(([k,v]) => c[k as keyof CurveChainConfig] === v))?.id ?? '';
+      },
+      clothWarning():string {
+        void this.ui.revision;
+        return getPhysicsPreviewHook().getClothWarnings?.(this.ui.selectedGroupUuid).join('；')??'';
       },
       curveWarning(): string {
         void this.ui.revision;

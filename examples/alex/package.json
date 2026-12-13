@@ -1,8 +1,0 @@
-{
-  "name": "simple-physics-alex-example",
-  "private": true,
-  "devDependencies": {
-    "gifenc": "1.0.3",
-    "pngjs": "7.0.0"
-  }
-}

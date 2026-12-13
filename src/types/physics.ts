@@ -156,6 +156,7 @@ export interface ClothConfig {
   /** 几何来源：自动读取组内方块包围尺寸，或手动覆盖宽高 */
   sizeMode: 'auto_from_group' | 'manual';
   planeAxis: ClothPlaneAxis;
+  autoStitch: boolean;
   manualWidth: number;
   manualHeight: number;
   /** 细分段数（横向 U / 纵向 V） */

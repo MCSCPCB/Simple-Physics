@@ -115,6 +115,7 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
   const liveDiagnostics=previewDiagnostics.filter(d=>scene.curveChains?.chains.some(c=>c.groupUuid===d.groupUuid));
   const diagnostics=[...bindDiagnostics,...liveDiagnostics];
   const warnings=[...(scene.curveChains?.warnings??[]),...diagnostics.flatMap(d=>d.warnings.map(w=>`${d.groupUuid}：${w}`))];
+  if(deformable)warnings.push(...scene.clothWarnings.map(w=>w.message));
   // Warnings never block an export. Persist the numeric diagnostics beside the
   // fragment so integrations can display them even without a live preview.
   if(scene.curveChains)files.set('simple_physics/curve_chain_diagnostics.json',jsonBytes({

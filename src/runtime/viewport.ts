@@ -501,11 +501,16 @@ export class PhysicsViewport {
       manual.material=new THREE.LineBasicMaterial({vertexColors:true,depthTest:false,depthWrite:false,transparent:true,opacity:.95});
       const selected=line([new THREE.Vector3(),new THREE.Vector3()],0xffd166,true);
       (selected.material as THREE.LineBasicMaterial).linewidth=3;
-      const dashed=(pairs:Array<{a:string;b:string}>,color:number,opacity:number)=>{
+      const dashed=(pairs:EditableDeformableTopology['autoSeams'],color:number,opacity:number)=>{
         const byKey=new Map(points.map(p=>[p.key,p]));
         const vertices=pairs.flatMap(pair=>{
           const a=byKey.get(pair.a),b=byKey.get(pair.b);
-          return a&&b?[new THREE.Vector3().fromArray(a.localPos),new THREE.Vector3().fromArray(b.localPos)]:[];
+          if(!a||!b)return [];
+          const end=new THREE.Vector3();
+          if(pair.targets)for(const {key,weight} of pair.targets){
+            end.addScaledVector(new THREE.Vector3().fromArray(byKey.get(key)!.localPos),weight);
+          }else end.fromArray(b.localPos);
+          return [new THREE.Vector3().fromArray(a.localPos),end];
         });
         const result=new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(vertices),
           new THREE.LineDashedMaterial({color,dashSize:.3,gapSize:.2,depthTest:false,depthWrite:false,transparent:true,opacity}));
@@ -514,7 +519,7 @@ export class PhysicsViewport {
       const auto=dashed(topology.autoSeams,0x77aaa9,.45);
       // Automatic stitches often have exactly coincident endpoints. A muted halo
       // keeps those zero-length links visible without pretending they are manual seams.
-      const autoKeys=new Set(topology.autoSeams.flatMap(s=>[s.a,s.b]));
+      const autoKeys=new Set(topology.autoSeams.flatMap(s=>[s.a,...(s.targets?.map(t=>t.key)??[s.b])]));
       const autoPoints=points.filter(p=>autoKeys.has(p.key)),autoMarkers=this.pointCloud(autoPoints.length,11,0x77aaa9);
       this.setMarker(autoMarkers,autoPoints);
       (autoMarkers.material as THREE.PointsMaterial).opacity=.45;

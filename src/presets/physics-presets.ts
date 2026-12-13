@@ -88,6 +88,7 @@ export function createDefaultClothConfig(): ClothConfig {
     preset: 'cotton',
     sizeMode: 'auto_from_group',
     planeAxis: 'auto',
+    autoStitch: true,
     manualWidth: 16,
     manualHeight: 16,
     subdivisionsU: 2,

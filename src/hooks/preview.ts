@@ -36,6 +36,7 @@ export interface IPhysicsPreviewHook {
   getInput?(key:string):number|undefined;
   setInput?(key:string,value:number):boolean;
   getCurveChainDiagnostics?():import('../types/physics').CurveChainDiagnostics[];
+  getClothWarnings?(groupUuid:string):string[];
   exportGif?(options:import('../runtime/gif-export').GifExportOptions):Promise<void>;
   /** 唯一的模拟推进入口：固定时间步，播放与单步共用。 */
   onAdvance(dt: number, render?: boolean): void;

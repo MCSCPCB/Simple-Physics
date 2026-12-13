@@ -32,11 +32,15 @@ export function selfCollisionProgram(scene:DeformableScene,boneIndex:Map<string,
     // zero blocks collapse in choose(); no per-pair constraint code is emitted.
     const blocks=Math.ceil(count/16),local=new Map(ids.map((id,i)=>[id,i]));
     const masks=Array.from({length:count},()=>Array(blocks).fill(0));
-    if(owner.config.interactions.excludeLinked)for(const link of scene.links){
-      const a=local.get(link.a),b=local.get(link.b);if(a===undefined||b===undefined)continue;
+    const exclude=(first:number,second:number)=>{
+      const a=local.get(first),b=local.get(second);if(a===undefined||b===undefined)return;
       masks[a][Math.floor(b/16)]|=1<<(b%16);masks[b][Math.floor(a/16)]|=1<<(a%16);
-    }
-    const excluded=owner.config.interactions.excludeLinked
+    };
+    // Both copies of a stitched boundary represent the same material. Keep
+    // normal springs and manual links under the user's exclusion setting.
+    for(const link of scene.links)if(link.autoStitch||owner.config.interactions.excludeLinked)exclude(link.a,link.b);
+    for(const stitch of scene.stitches)for(const target of stitch.targets)exclude(stitch.point,target.id);
+    const excluded=masks.some(row=>row.some(Boolean))
       ?`math.mod(math.floor((${choose(`${cursor}a`,masks.map(row=>choose('math.floor('+cursor+'b/16)',row)))})/math.pow(2,math.mod(${cursor}b,16))),2)`
       :'0';
     const pick=(side:string,values:any[])=>choose(`${cursor}${side}`,values);

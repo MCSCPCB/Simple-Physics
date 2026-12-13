@@ -9,6 +9,7 @@ import { animatedCollisionShapes, physicsBoneOwners } from './collision-shapes';
 import { createDefaultProjectDocument } from '../presets/physics-presets';
 import { validateColliderBudget } from './surface-collision';
 import { attachmentOrder, bindToTets, type Attachment } from './deformable-attachments';
+import { stitchCloth, clothWarnings, type ClothPanel, type SurfaceStitch } from './cloth-stitch';
 
 export const hasEnabledPhysics = (group: GroupPhysicsData): boolean =>
   group.rigidBody.enabled || group.cloth.enabled || group.softBody.enabled || group.collision.enabled || !!group.curveChain?.enabled;
@@ -34,7 +35,7 @@ export function referencedPhysicsGroups(document: PhysicsProjectDocument): Set<s
 
 export type Point = { rest: Vec3; local: Vec3; bone: string; owner: number; mass: number; pin: number; radius: number;
   key: string; goal: number; stiffness: number; damping: number; top?: boolean; passive?: boolean; attachment?: Attachment };
-export type Link = { a: number; b: number; length: number; pull: number; push: number; damping: number; compressionDamping: number; owner: number };
+export type Link = { a: number; b: number; length: number; pull: number; push: number; damping: number; compressionDamping: number; owner: number; autoStitch?: boolean };
 export type Tet = { ids: number[]; volume: number; owner: number };
 export type Tile = { ids: number[]; width: number; height: number; pivot: Vec3; bones: string[]; owner: number; cube: any;
   source?: { bone: string; cube: number; faces: Record<string,string> } };
@@ -47,6 +48,8 @@ export interface DeformableScene {
   bindings: BoneBinding[]; points: Point[]; links: Link[]; tets: Tet[]; tiles: Tile[];
   owners: Array<{ bone: string; config: GroupPhysicsData; iterations: number }>;
   colliders: Collider[]; hiddenBones: Set<string>; client: any;
+  stitches: SurfaceStitch[];
+  clothWarnings: Array<{groupUuid:string; message:string}>;
   ownerOrder?: number[];
   rigid?: RigidScene;
 }
@@ -103,7 +106,7 @@ export interface EditableDeformableTopology {
   ownerBoneName: string;
   signature: string;
   points: EditableDeformablePoint[];
-  autoSeams: Array<{ a: string; b: string }>;
+  autoSeams: Array<{ a: string; b: string; targets?: Array<{key:string;weight:number}> }>;
 }
 
 /** Rest/world Bedrock coordinates -> owner mesh coordinates, including rotated ancestors.
@@ -120,7 +123,7 @@ export function editableDeformableTopologySignature(document:PhysicsProjectDocum
   if(!group)throw new Error('柔体所属分组不存在。');
   const owners=physicsBoneOwners(document,geometry,bindings);
   return JSON.stringify([groupUuid,bindings.map(b=>[b.uuid,b.name]),group.cloth.enabled,group.softBody.enabled,
-    group.cloth.planeAxis,group.cloth.subdivisionsU,group.cloth.subdivisionsV,group.softBody.subdivisions,
+    group.cloth.planeAxis,group.cloth.autoStitch,group.cloth.subdivisionsU,group.cloth.subdivisionsV,group.softBody.subdivisions,
     group.referencePoints,geometry.bones.map(b=>[b.name,b.parent,b.pivot,b.rotation,owners.get(b.name)?.groupUuid,
       owners.get(b.name)?.groupUuid===groupUuid?(b.cubes??[]).map((c:any)=>[c.origin,c.size,c.pivot,c.rotation,c.inflate]):null])]);
 }
@@ -184,9 +187,12 @@ export function getEditableDeformableTopology(document:PhysicsProjectDocument,ge
       :[-p.rest[0],p.rest[1],p.rest[2]]).map(p=>[p.key,p.weight]));
     for(const point of points)point.currentPin=Math.max(point.currentPin,weights.get(point.key)??0);
   }
-  const autoSeams=scene.links.flatMap(link=>{
+  const autoSeams:EditableDeformableTopology['autoSeams']=scene.links.flatMap(link=>{
     const a=points[link.a],b=points[link.b];
     return a.cubeIndex!==b.cubeIndex&&link.length===0?[{a:a.key,b:b.key}]:[];
+  });
+  for(const {point,targets} of scene.stitches)autoSeams.push({
+    a:points[point].key,b:points[targets[0].id].key,targets:targets.map(({id,weight})=>({key:points[id].key,weight}))
   });
   return {ownerUuid:groupUuid,ownerBoneName:bone.name,signature,points,autoSeams};
 }
@@ -256,7 +262,7 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
   }
   if (errors.length) throw new Error(errors.join('\n'));
   const scene: DeformableScene = { kind:'deformable', document, sourceGeometry:clone(source), geometry, bindings,
-    points:[], links:[], tets:[], tiles:[], owners:[], colliders:[], hiddenBones:new Set(), client };
+    points:[], links:[], stitches:[], clothWarnings:[], tets:[], tiles:[], owners:[], colliders:[], hiddenBones:new Set(), client };
   const frames = boneFrames(source);
   const localPoint = (bone: string, rest: Vec3) => sub(toLocal(frames.get(bone),rest),bones.get(bone)!.pivot ?? [0,0,0]) as Vec3;
   const used = new Set(source.bones.map(b=>b.name.toLowerCase()));
@@ -302,6 +308,7 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
     const pinBone = cloth ? (names.get(c.edgePins.targetGroupUuid) ?? bone.parent ?? bone.name) : bone.name;
     const hasDirectOwnerCubes = Boolean(bone.cubes?.length);
     const groupPointIds: Array<{ id: number; cubeIndex: number }> = [];
+    const panels:ClothPanel[]=[], positions:Vec3[]=[];
     for (const [cubeIndex, entry] of ownedCubes.entries()) {
       const sourceBone = entry.sourceBone, cube = entry.cube;
       if(cube.inflate || sourceBone.inflate) { errors.push(`${name}：请先应用方块膨胀，再生成柔体网格。`); continue; }
@@ -322,7 +329,8 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
       const vertex=(index:number[])=>{
         const coordinate=dimensions.map((n,k)=>cube.origin[k]+n*(counts[k]?index[k]/counts[k]:.5));
         const pointKey=`${cubeIndex}:${index.map((v,k)=>counts[k]?Number((v/counts[k]).toFixed(8)):0).join(',')}`;
-        const rest=g.referencePoints.find(p=>p.key===pointKey)?.position??worldPoint(coordinate), id=scene.points.length;
+        const bind=worldPoint(coordinate),rest=g.referencePoints.find(p=>p.key===pointKey)?.position??bind, id=scene.points.length;
+        if(cloth)positions[id]=bind;
         const weights={goal:1,mass:1,stiffness:1,damping:1};
         const fu=dimensions[u]<0?1-index[u]/counts[u]:index[u]/counts[u], fv=dimensions[v]<0?1-index[v]/counts[v]:index[v]/counts[v], e=c.edgePins;
         let pin=cloth && applyEdgePins && (e.top&&fv>=1-e.depthRatio || e.bottom&&fv<=e.depthRatio || e.left&&fu<=e.depthRatio || e.right&&fu>=1-e.depthRatio ||
@@ -348,7 +356,7 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
           top:index[counts[1]?1:2]===(dimensions[counts[1]?1:2]<0?0:counts[counts[1]?1:2]),...(sheet?{passive:true}:{})});
         if(deformTarget!==undefined)attachments.push({point:id,target:deformTarget,name});
         scene.points[id].mass*=weights.mass;
-        if(!sheet)groupPointIds.push({ id, cubeIndex });
+        if(!surface)groupPointIds.push({ id, cubeIndex });
         ids.set(key(index),id); return id;
       };
       for(let z=0;z<=counts[2];z++)for(let y=0;y<=counts[1];y++)for(let x=0;x<=counts[0];x++)vertex([x,y,z]);
@@ -377,8 +385,10 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
       if(surface) {
         // Right handed local XY -> chosen source plane; normal may reverse a source axis.
         const U=[0,0,0], V=[0,0,0]; U[u]=1;V[v]=1;const N=cross(U,V);
+        const at=(a:number,b:number)=>{const p=[0,0,0];p[u]=a;p[v]=b;return point(p);};
+        if(cloth)panels.push({bone:sourceBone.name,cube:entry.sourceCube,halfThickness:lengths[axis]/2,
+          grid:Array.from({length:counts[v]+1},(_,j)=>Array.from({length:counts[u]+1},(_,i)=>at(i,j)))});
         for(let j=0;j<=counts[v];j++)for(let i=0;i<=counts[u];i++){
-          const at=(a:number,b:number)=>{const p=[0,0,0];p[u]=a;p[v]=b;return point(p);};
           if(i<counts[u])link(at(i,j),at(i+1,j),c.stiffness.tension,c.stiffness.compression,c.damping.tension,c.damping.compression);
           if(j<counts[v])link(at(i,j),at(i,j+1),c.stiffness.tension,c.stiffness.compression,c.damping.tension,c.damping.compression);
           if(i+2<=counts[u])link(at(i,j),at(i+2,j),c.stiffness.bending,c.stiffness.bending,c.damping.bending);
@@ -442,10 +452,10 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
         }
       }
     }
-    // 自动缝合同一物理组内相邻/接触方块间的重合边界顶点（例如分段骨骼链 hair_back -> bend_0..3）
-    if (ownedCubes.length > 1) {
-      const stitchStiffness = cloth ? Math.max(c.stiffness.tension, c.stiffness.compression, 120) : Math.max(s.pull * 30, s.push * 30, 120);
-      const stitchDamping = cloth ? Math.max(c.damping.tension, c.damping.compression, 5) : Math.max(s.damp * 10, 5);
+    if(cloth)stitchCloth(scene,owner,panels,positions);
+    else if (ownedCubes.length > 1) {
+      const stitchStiffness = Math.max(s.pull * 30, s.push * 30, 120);
+      const stitchDamping = Math.max(s.damp * 10, 5);
       for (let i = 0; i < groupPointIds.length; i++) {
         for (let j = i + 1; j < groupPointIds.length; j++) {
           const a = groupPointIds[i], b = groupPointIds[j];
@@ -486,6 +496,7 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
       scene.links.push({a:a.i,b:b.i,length:seam.length<0?distance(a.p.rest,b.p.rest):seam.length,
         pull:seam.stiffness,push:seam.stiffness,damping:seam.damping,compressionDamping:seam.damping,owner});
     }
+    if(cloth)scene.clothWarnings.push(...clothWarnings(scene,owner,panels));
   }
   for(const [owner,o] of scene.owners.entries()){
     if(!o.config.softBody.enabled)continue;

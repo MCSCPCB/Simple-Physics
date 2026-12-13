@@ -26,6 +26,10 @@ function restoreMeshPoses(saved: ReturnType<typeof saveMeshPose>[]) {
 
 /** Uses Blockbench's native preview and the exported scalar program. */
 export class PhysicsPreview implements IPhysicsPreviewHook {
+  getClothWarnings(groupUuid:string) {
+    const scene=this.state?.scene;
+    return scene&&isDeformable(scene)?scene.clothWarnings.filter(w=>w.groupUuid===groupUuid).map(w=>w.message):[];
+  }
   getCurveChainDiagnostics() { return this.state?.simulation.diagnostics()??[]; }
   private modal: Preview | null = null;
   private mounts = new Set<PreviewMountTarget>();
@@ -222,6 +226,10 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
         for(const node of [generated.container,generated.colliders,generated.pins,generated.subdivisions])node.visible=false;
       }
       this.state.curveMeshes?.display(false);
+      if(isDeformable(scene)&&scene.clothWarnings.length){
+        physicsStore.state.revision++;
+        if(typeof Blockbench!=='undefined')Blockbench.showQuickMessage?.(scene.clothWarnings[0].message,5000);
+      }
     } catch (error) {
       this.state?.generated?.dispose();this.state?.curveMeshes?.dispose();this.clearOverlay();
       this.state = null;
@@ -296,7 +304,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.seekVersion++;this.history.clear();this.impulses=[];this.inputChanges.clear();
     const state = this.state;
     this.state = null;
-    if (state?.scene?.curveChains) physicsStore.state.revision++;
+    if (state?.scene?.curveChains || state?.scene&&isDeformable(state.scene)&&state.scene.clothWarnings.length) physicsStore.state.revision++;
     this.clearOverlay();
     if (state) {
       state.generated?.dispose();
