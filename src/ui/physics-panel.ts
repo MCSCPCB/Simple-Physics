@@ -11,7 +11,7 @@ import { physicsStore } from '../state/store';
 import type { CurveChainConfig, CurveChainEndpoint, CurveChainReference, GroupPhysicsComponentType, Vec3 } from '../types/physics';
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { defineVueComponent } from './vue-component';
-import { runAuthoringTool, weightLabels } from './authoring-tools';
+import { runAuthoringTool, weightLabels, editFx } from './authoring-tools';
 import { openBakeDialog, applyReferenceShape } from './bake-actions';
 
 const COMPONENT_TABS: Array<{
@@ -863,7 +863,29 @@ const PANEL_TEMPLATE = /* html */ `
       <template v-if="fold.fields">
         <div :title="fieldWeightHints[key]" class="sp_bar" v-for="(label, key) in fieldWeightLabels" :key="key">
           <label :title="fieldWeightHints[key]">{{ label }}</label><div class="sp_field">
-            <input :title="fieldWeightHints[key]" class="dark_bordered" type="number" min="0" max="100" step="0.1" v-model.number="selectedFieldWeights[key]" @change="onParamChange" />
+            <input :title="fieldWeightHints[key]" class="dark_bordered" type="number" min="0" max="100" step="0.1" v-model.number="selectedFieldWeights[key]" :disabled="key==='gravity' && !!selectedGroupConfig.fx.gravity" @change="onParamChange" />
+            <button v-if="key==='gravity'" class="sp_fx" :class="{active:selectedGroupConfig.fx.gravity}" :title="selectedGroupConfig.fx.gravity || '重力倍率表达式'" @click="editFx('group','gravity','重力倍率')">fx</button>
+          </div>
+        </div>
+      </template>
+    </div>
+    <div class="sp_section" v-if="selectedFieldWeights">
+      <div class="sp_section_head" @click="fold.fx = !fold.fx">
+        <i class="material-icons">{{ fold.fx ? 'expand_more' : 'chevron_right' }}</i><span>动态参数与瞬时速度</span>
+      </div>
+      <template v-if="fold.fx">
+        <div class="sp_bar" v-for="(label,key) in dynamicLabels" :key="key">
+          <label :title="label">{{label}}</label>
+          <div class="sp_field">
+            <button class="sp_fx_value" :title="selectedGroupConfig.fx[key] || label" @click="editFx('group',key,label)">{{selectedGroupConfig.fx[key] || (key==='impulse'?'启动时':'默认')}}</button>
+            <button class="sp_fx" :class="{active:selectedGroupConfig.fx[key]}" :title="label+'表达式'" @click="editFx('group',key,label)">fx</button>
+          </div>
+        </div>
+        <div class="sp_bar" v-for="(axis,i) in ['x','y','z']" :key="'dv'+axis">
+          <label title="世界空间速度增量（格/秒）">速度增量 {{axis.toUpperCase()}}</label>
+          <div class="sp_field">
+            <input class="dark_bordered" type="number" min="-100" max="100" step="0.1" v-model.number="selectedGroupConfig.impulse[i]" :disabled="!!selectedGroupConfig.fx['v'+axis]" @change="onParamChange" />
+            <button class="sp_fx" :title="selectedGroupConfig.fx['v'+axis] || '速度增量表达式'" :class="{active:selectedGroupConfig.fx['v'+axis]}" @click="editFx('group','v'+axis,'速度增量 '+axis.toUpperCase())">fx</button>
           </div>
         </div>
       </template>
@@ -907,12 +929,18 @@ export function createPhysicsInspectorPanel(): Panel {
           softBind: false,
           softAdv: false,
           fields: false,
+          fx: false,
           curveTransform: false,
           colliderTransform:false
         }
       };
     },
     computed: {
+      dynamicLabels():Record<string,string>{
+        const section=this.ui.activeObjectSection;
+        return {damping:'阻尼倍率',...(section==='rigid_body'?{animated:'动画驱动'}:
+          {pin:'钉固倍率',...(section==='soft_body'?{goal:'跟随倍率'}:{}),active:'模拟启停'}),impulse:'速度触发'};
+      },
       curveChain(): CurveChainConfig | undefined {
         void this.ui.revision;
         return physicsStore.getSelectedGroupConfig()?.curveChain;
@@ -964,6 +992,7 @@ export function createPhysicsInspectorPanel(): Panel {
       }
     },
     methods: {
+      editFx,
       curveAction(action: () => void) {
         try { action(); }
         catch (e) { Blockbench.showQuickMessage(e instanceof Error ? e.message : String(e), 4000); }

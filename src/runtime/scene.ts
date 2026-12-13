@@ -74,9 +74,9 @@ function createDynamicScene(document:PhysicsProjectDocument,geometry:Geometry,bi
   if(errors.length)throw new Error(errors.join('\n'));
   return scene;
 }
-export function compilePhysicsScene(scene:PhysicsScene,id:string,reserved:string[]=[],variablePrefix=''):any {
+export function compilePhysicsScene(scene:PhysicsScene,id:string,reserved:string[]=[],variablePrefix='',handoff=false):any {
   const base=isQuasiStaticOnly(scene)?undefined:isDeformable(scene)
-    ?compileDeformableScene(scene,id,reserved,variablePrefix):compileRigidScene(scene,id,reserved,variablePrefix);
+    ?compileDeformableScene(scene,id,reserved,variablePrefix,handoff):compileRigidScene(scene,id,reserved,variablePrefix,handoff);
   if(!scene.curveChains)return base;
   const curve=compileCurveChainScene(scene.curveChains,id,reserved,variablePrefix);
   if(!base)return curve;
@@ -124,7 +124,7 @@ export function simulatePhysicsScene(scene:PhysicsScene,poses:Record<string,any>
   if(isQuasiStaticOnly(scene))return curve!;
   const base=isDeformable(scene)?simulateDeformableScene(scene,poses):simulateRigidScene(scene,poses);
   // Keep the original scope for existing velocity/debug/impulse consumers.
-  return {scope:base.scope,
+  return {scope:base.scope,inputs:base.inputs,
     step:(dt:number)=>{base.step(dt);curve?.step(dt);},
     setPoses:(next:Record<string,any>)=>{base.setPoses(next);curve?.setPoses(next);},
     transforms:()=>[...base.transforms(),...(curve?.transforms()??[])],

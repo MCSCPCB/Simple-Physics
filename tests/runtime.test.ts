@@ -6,6 +6,7 @@ import './collision-inheritance.test';
 import './preview-ui.test';
 import './terrain-preview.test';
 import './interactions.test';
+import './dynamic-inputs.test';
 import './authoring.test';
 import './export.test';
 import './performance.test';

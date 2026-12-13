@@ -1,5 +1,6 @@
 import type { FieldWeights, ForceFieldObject, PhysicsProjectDocument, GroupPhysicsData } from '../types/physics';
 import { parameter, hasParameter } from './parameters';
+import { fxPlan } from './fx';
 import { A, If, axes, dot, axisRotation, multiply, rotate as rotateExpression, vector } from './ragdoll/core/expression.mjs';
 import { modelRotation, rotate } from './ragdoll/core/math.mjs';
 import type { Geometry } from './rigid';
@@ -8,14 +9,15 @@ const xyz=axes as string[];
 export const effectiveField=(field:ForceFieldObject,document?:PhysicsProjectDocument,weights?:FieldWeights,interactions?:GroupPhysicsData['interactions'])=>
   (!weights||weights.all*weights[field.fieldType]!==0)&&
   (!interactions?.filterFields||interactions.fieldIds.includes(field.id))&&
-  !!(field.strength||field.fieldType==='drag'&&field.quadraticDrag||field.fieldType==='wind'&&field.flow||
+  !!(field.strength||field.fieldType==='drag'&&(field.quadraticDrag||field.fx.quadraticDrag)||field.fieldType==='wind'&&(field.flow||field.fx.flow)||
     field.fieldType==='vortex'&&field.vortexInflow||document&&hasParameter(document,field.id,'field_strength'));
 export const activeFields=(document:PhysicsProjectDocument)=>document.virtualObjects.filter(
   (v):v is ForceFieldObject=>v.kind==='force_field'&&v.enabled&&v.affectLocation&&effectiveField(v,document));
 
 /** A uniform wind/plane force/linear drag has no positional dependency. */
-export const spatialField=(field:ForceFieldObject)=>
-  !!(field.falloffPower||field.useMaxDistance||field.falloffType==='cone'||field.useAxialDistance||
+export const spatialField=(field:ForceFieldObject,plan?:ReturnType<typeof fxPlan>)=>
+  !!(field.side!=='both'||field.fx.weight&&(plan?.compiled.get(field.fx.weight)?.point??true)||
+    field.falloffPower||field.useMaxDistance||field.falloffType==='cone'||field.useAxialDistance||
     field.fieldType==='wind'&&field.noiseAmount||field.fieldType==='force'&&field.shape!=='plane'||
     field.fieldType==='vortex'||field.fieldType==='turbulence');
 
@@ -26,7 +28,8 @@ export const spatialField=(field:ForceFieldObject)=>
 export function sampleFields(
   fields:ForceFieldObject[], framePrefix:string, position:string[], mass:number,
   weights?:FieldWeights, time='q.life_time', out='t.field', coordinateScale='1',
-  velocity:string[]=['0','0','0'], interactions?:GroupPhysicsData['interactions'],document?:PhysicsProjectDocument
+  velocity:string[]=['0','0','0'], interactions?:GroupPhysicsData['interactions'],document?:PhysicsProjectDocument,
+  plan?:ReturnType<typeof fxPlan>
 ) {
   const nodes:any[]=[...xyz.map(a=>A(`${out}a${a}`,0)),A(`${out}drag`,0)];
   fields.forEach((field,f)=>{
@@ -34,15 +37,24 @@ export function sampleFields(
     if(!effectiveField(field,document,weights,interactions))return;
     const strength=document?parameter(document,field.id,'field_strength',field.strength):String(field.strength);
     const frame=`${framePrefix}${f}`,d=`${out}d`,r=`${out}r`;
-    if(spatialField(field))nodes.push(
-      xyz.map((a,k)=>A(`${d}${a}`,`((${position[k]})-${frame}p${a})/(${coordinateScale})`)),
-      A(`${out}distance`,`math.sqrt(${dot(d,d)})`),
-      A(`${out}axial`,dot(d,`${frame}a`)),
+    const metric=field.shape==='plane'?`math.abs(${out}axial)`:
+      field.shape==='line'||field.falloffType==='tube'?`${out}radius`:`${out}distance`;
+    // A world-height mask needs none of the field-relative vectors. Emit only
+    // the distances used by this shape, falloff and local expression.
+    const mask=field.fx.weight&&document?(plan??fxPlan(document)).compiled.get(field.fx.weight)!.code:'';
+    const falloff=field.falloffPower||field.useMaxDistance;
+    const distance=falloff&&metric===out+'distance'||field.fieldType==='force'&&field.shape==='point'||mask.includes('t.distance');
+    const radial=falloff&&metric===out+'radius'||field.falloffType==='cone'||field.fieldType==='vortex'||
+      field.fieldType==='force'&&field.shape==='line'||mask.includes('t.radius');
+    const axial=radial||falloff&&field.shape==='plane'||field.useAxialDistance||field.side!=='both'||mask.includes('t.axial');
+    if(distance||axial||field.fieldType==='turbulence'||field.fieldType==='wind'&&field.noiseAmount)
+      nodes.push(xyz.map((a,k)=>A(`${d}${a}`,`((${position[k]})-${frame}p${a})/(${coordinateScale})`)));
+    if(distance)nodes.push(A(`${out}distance`,`math.sqrt(${dot(d,d)})`));
+    if(axial)nodes.push(A(`${out}axial`,dot(d,`${frame}a`)));
+    if(radial)nodes.push(
       xyz.map(a=>A(`${r}${a}`,`${d}${a}-${frame}a${a}*${out}axial`)),
       A(`${out}radius`,`math.sqrt(${dot(r,r)})`)
     );
-    const metric=field.shape==='plane'?`math.abs(${out}axial)`:
-      field.shape==='line'||field.falloffType==='tube'?`${out}radius`:`${out}distance`;
     const minimum=field.useMinDistance?field.minDistance:0;
     let influence=field.falloffPower
       ?field.useMaxDistance
@@ -52,10 +64,23 @@ export function sampleFields(
     if(field.useMaxDistance)influence=`((${metric})>${field.maxDistance}?0:(${influence}))`;
     if(field.falloffType==='cone')influence=`(${out}axial>=0&&${out}radius<=${out}axial*${Math.tan(field.coneAngle*Math.PI/180)}?(${influence}):0)`;
     if(field.useAxialDistance)influence=`(math.abs(${out}axial)<=${field.axialDistance}?(${influence}):0)`;
+    if(field.side!=='both')influence=`(${out}axial${field.side==='positive'?'>=':'<='}0?(${influence}):0)`;
+    if(mask){
+      const weight=mask.replace(/\bt\.(\w+)/g,(_,key:string)=>{
+        const axis=xyz.indexOf(key);
+        if(axis>=0)return framePrefix==='v.dfield'
+          ?`(v.dbase${key}+(${position[axis]})/v.dunits)`
+          :`(v.o${key}+(${position[axis]})/16)`;
+        if(key.startsWith('v'))return `(${velocity[xyz.indexOf(key.slice(1))]})`;
+        return out+key;
+      });
+      influence=`(${influence})*math.clamp(${weight},0,1)`;
+    }
     nodes.push(A(`${out}influence`,`${weight}*(${influence})`));
     let acceleration:string[];
     if(field.fieldType==='drag'){
-      const quadratic=field.quadraticDrag?`+${field.quadraticDrag}*math.sqrt(${velocity.map(v=>`(${v})*(${v})`).join('+')})`:'';
+      const drag=document?parameter(document,field.id,'quadraticDrag',field.quadraticDrag):String(field.quadraticDrag);
+      const quadratic=drag!=='0'?`+${drag}*math.sqrt(${velocity.map(v=>`(${v})*(${v})`).join('+')})`:'';
       nodes.push(A(`${out}drag`,`${out}drag+(math.max(0,${strength})${quadratic})*${out}influence`));
       return;
     }else if(field.fieldType==='wind'){
@@ -64,8 +89,9 @@ export function sampleFields(
       const gust=field.noiseAmount?`${field.noiseAmount}*math.sin((${d}x*12.9898+${d}y*78.233+${d}z*37.719+${field.seed})*17+(${time})*97)`:'0';
       // Flow is a velocity relaxation rate. Together with implicit drag this
       // approaches the requested air speed without reversing at large rates.
-      const flow=field.flow;
-      nodes.push(A(`${out}strength`,`${strength}*(1+${gust})*${flow||1}*${out}influence`));
+      const flow=field.fx.flow&&document?parameter(document,field.id,'flow',field.flow):field.flow;
+      const multiplier=typeof flow==='string'?`(${flow}>0?${flow}:1)`:flow||1;
+      nodes.push(A(`${out}strength`,`${strength}*(1+${gust})*${multiplier}*${out}influence`));
       if(flow)nodes.push(A(`${out}drag`,`${out}drag+${flow}*${out}influence`));
       acceleration=xyz.map(a=>`${frame}a${a}*${out}strength`);
     }else if(field.fieldType==='force'){
@@ -92,7 +118,7 @@ export function validateFields(document:PhysicsProjectDocument,names:Map<string,
   for(const field of fields){
     if(!['wind','force','vortex','turbulence','drag'].includes(field.fieldType))errors.push(`${field.name}：磁力和谐振场尚未接通。`);
     if(field.parentGroupUuid&&!names.has(field.parentGroupUuid))errors.push(`${field.name}：父骨骼不存在。`);
-    if(field.fieldType==='drag'&&field.strength<0)errors.push(`${field.name}：阻力强度不能为负。`);
+    if(field.fieldType==='drag'&&field.strength<0&&!field.fx.field_strength)errors.push(`${field.name}：阻力强度不能为负。`);
   }
 }
 
@@ -101,6 +127,7 @@ export function validateFields(document:PhysicsProjectDocument,names:Map<string,
 export function rigidFieldProgram(document:PhysicsProjectDocument,names:Map<string,string>,rig:any,geometry:Geometry) {
   const fields=activeFields(document);
   if(!fields.length)return {frame:[],step:[]};
+  const plan=fields.some(f=>f.fx.weight)?fxPlan(document):undefined;
   const yaw=(x:string,y:string,z:string)=>[
     `math.cos(q.body_y_rotation)*(${x})+math.sin(q.body_y_rotation)*(${z})`,y,
     `math.sin(q.body_y_rotation)*(${x})-math.cos(q.body_y_rotation)*(${z})`
@@ -162,7 +189,7 @@ export function rigidFieldProgram(document:PhysicsProjectDocument,names:Map<stri
     if(body.kinematic)return [];
     const group=Object.values(document.groups).find(g=>names.get(g.groupUuid)===body.bone)!;
     const force=sampleFields(fields,'v.rfield',xyz.map(a=>`v.b${i}${a}*16`),body.mass,group.rigidBody.fieldWeights,
-      'q.life_time','t.field','v.frame_to_world*16',xyz.map(a=>`v.b${i}v${a}`),group.interactions,document);
+      'q.life_time','t.field','v.frame_to_world*16',xyz.map(a=>`v.b${i}v${a}`),group.interactions,document,plan);
     const nodes=[force.nodes,
       If(xyz.map((a,k)=>`math.abs(${force.acceleration[k]}-v.rlastforce${i}${a})>0.001`).join('||'),[
         A('v.sleep',0),A(`v.body_sleep${i}`,0),A('v.recovery_blocked',0),A('v.watch_valid',0)

@@ -4,6 +4,7 @@ import type { PhysicsProjectDocument, RigidBodyConstraintObject } from '../types
 import { outputModel } from './ragdoll/core/output.mjs';
 import { createProgram, testMath } from './ragdoll/core/program.mjs';
 import { compilePrograms } from './ragdoll/core/compute.mjs';
+import { A, If, axes } from './ragdoll/core/expression.mjs';
 import { BP_API_METHODS } from './ragdoll/core/api.mjs';
 import { executor } from './ragdoll/preview/evaluator.js';
 import { boneFrames, toWorld, toLocal, defaultShapes, shapePosition, quaternionEuler, displayVector, displayRotation } from './ragdoll/rig.js';
@@ -12,7 +13,8 @@ import { rigidCollisionShapes } from './collision-shapes';
 import { isTerrainBlockSolid, previewGroundPosition } from './terrain';
 import { rigidFieldProgram, validateFields } from './fields';
 import { kinematicProgram } from './kinematic';
-import { parameter, parameterProgram, hasParameter } from './parameters';
+import { parameter, parameterProgram, hasParameter, impulseProgram, worldGravity } from './parameters';
+import { previewFx } from './fx';
 import type { SimulationSnapshot } from './history';
 
 export interface Geometry {
@@ -168,7 +170,7 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
     body.driven=body.switchable?`(${parameter(document,active[i].groupUuid,'animated',Number(r.animated))}>=0.5)`:undefined;
     body.kinematic=!body.switchable&&(r.type==='passive'||!r.dynamic||r.animated);
     body.animated=r.animated||body.switchable;
-    body.gravityWeight=r.fieldWeights.gravity;
+    body.gravityWeight=active[i].fx.gravity?parameter(document,active[i].groupUuid,'gravity',1):r.fieldWeights.gravity;
     body.dampingMultiplier=parameter(document,active[i].groupUuid,'damping',1);
     body.maxContactCorrection=active[i].interactions.maxCorrection;
     body.sleepSettings={enabled:r.useDeactivation,start:r.startDeactivated,linear:r.deactivateLinearVelocity,angular:r.deactivateAngularVelocity};
@@ -182,8 +184,20 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
   rig.simulation.splitImpulse=world.useSplitImpulse;
   const gravity = world.useGravity ? world.gravity : [0, 0, 0];
   const fields=rigidFieldProgram(document,names,rig,geometry),kinematics=kinematicProgram(rig);
+  const scaleGravity=world.useGravity&&world.fx.gravity?[
+    A('v.gravity_pixels',`v.gravity_pixels*math.abs(${worldGravity})`),
+    axes.map((a:string)=>A(`v.gravity_step_${a}`,`v.gravity_step_${a}*${worldGravity}`))
+  ]:[];
+  const impulses=active.map((group,i)=>{
+    const body=rig.bodies[i];
+    if(body.kinematic)return [];
+    return impulseProgram(group,'v.activated',delta=>[
+      A(`v.body_sleep${i}`,0),A('v.sleep',0),A('v.recovery_blocked',0),A('v.watch_valid',0),
+      axes.map((a:string,k:number)=>A(`v.b${i}v${a}`,`v.b${i}v${a}+(${delta[k]})`))
+    ]).map(node=>If(`v.active${body.driven?`&&!${body.driven}`:''}`,node));
+  });
   const raw = createProgram(rig, { preview: true, extensions:{
-    frame:[parameterProgram(document),kinematics.frame,fields.frame],step:[kinematics.step,fields.step]
+    frame:[parameterProgram(document,true),scaleGravity,kinematics.frame,fields.frame,impulses],step:[kinematics.step,fields.step]
   }, parameters: {
     'v.ragdoll_simulation_time_scale': world.timeScale,
     'v.ragdoll_simulation_gravity_vector': 1,
@@ -192,8 +206,26 @@ export function createRigidScene(input: PhysicsProjectDocument, geometry: Geomet
   return { document, geometry, config, rig, raw, client: normalizedClient };
 }
 
-export function compileRigidScene(scene: RigidScene, id: string, reservedNames: string[] = [], variablePrefix = ''): any {
-  const program=compilePrograms([{ name: id, rig: scene.rig, ...scene.raw }], { reservedNames, variablePrefix })[0];
+// The live scheduler has already observed the preceding ordinary animation.
+// Seed the capture before worldSpace.frame shifts the scale history. The
+// handoff inputs are read-only, so kernel initialization cannot erase them.
+function liveFrameChunks(scene:RigidScene) {
+  const [begin,...rest]=scene.raw.frameChunks;
+  const motion=scene.rig.bodies.flatMap((body:any,i:number)=>{
+    if(body.kinematic||body.sleepSettings.start)return [];
+    const velocity=axes.map((a:string)=>A(`v.b${i}v${a}`,`v.b${i}v${a}+v.handoff_v${a}`));
+    return body.driven?If(`!(${body.driven})`,velocity):velocity;
+  });
+  return [[
+    If('!v.active',[A('v.frames',1),A('v.frame_to_world','v.handoff_units')]),
+    ...begin,...(motion.length&&scene.document.world.motion.inherit?
+      [If(scene.document.world.motion.captureSeconds?'v.activated||v.handoff_late':'v.activated',motion)]:[])
+  ],...rest];
+}
+
+export function compileRigidScene(scene: RigidScene, id: string, reservedNames: string[] = [], variablePrefix = '', handoff=false): any {
+  const frameChunks=handoff?liveFrameChunks(scene):scene.raw.frameChunks;
+  const program=compilePrograms([{ name: id, rig: scene.rig, ...scene.raw, frameChunks }], { reservedNames, variablePrefix })[0];
   const animation=program.animation;
   program.animation=(...args:any[])=>{
     const result=animation(...args);
@@ -222,13 +254,15 @@ export function simulateRigidScene(scene: RigidScene, poses: Record<string, any>
   const initialize = compile(program.initialize), steps = program.frameChunks.map(compile);
   const roots = compiled ? [] : scene.rig.bodies.map((body: any, i: number) => body.parent < 0 ? compile(program.rootOutputs[i]) : null);
   compile.prepare(scope);
+  const fx=previewFx(scene.document,scope);
   const step = (dt: number) => {
     q.delta_time = dt; q.life_time += dt;
+    fx.update();
     for (const run of steps) { compile.resetTemps(scope); run(scope); }
     for (const run of roots) if (run) { compile.resetTemps(scope); run(scope); }
   };
   initialize(scope); step(0); step(0);
-  return { scope, step,
+  return { scope, step, inputs:fx.inputs,
     snapshot:(compact=false):SimulationSnapshot=>compact
       ?{variables:{},slots:compile.checkpoint(scope),time:q.life_time,seed}
       :{variables:structuredClone({...scope.v}),time:q.life_time,seed},

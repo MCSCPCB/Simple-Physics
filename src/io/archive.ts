@@ -6,6 +6,7 @@ import { simulateCurveChainScene, curveChainBindPoses } from '../runtime/curve-c
 import { colliderPairBudget } from '../runtime/surface-collision';
 import type { BakedAnimation } from '../runtime/bake';
 import type { ExportPhysicsOptions, CurveChainDiagnostics } from '../types/physics';
+import { runtimeSchedule } from './runtime-schedule';
 
 export type PackFiles = Map<string, Uint8Array>;
 export const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value, null, 2));
@@ -99,31 +100,16 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
   // a compact plugin namespace before expression-size splitting. Variables are
   // per entity; repeating the target hash on every access wastes Molang's limit.
   const prefix = `sp_${paths.id.slice(paths.id.lastIndexOf('_') + 1)}_`;
-  const program = compilePhysicsScene(scene, paths.id, [], 'sp_');
+  const program = compilePhysicsScene(scene, paths.id, [], 'sp_', true);
   const animationId = `animation.simple_physics.${paths.id}`;
-  const outputAlias = `${prefix}physics`, animations: Record<string, string> = { [outputAlias]: animationId };
-  // Keep one alias per evaluation slot, as in Simple-Ragdoll/src/export.js.
-  // Carrier definitions are already shared; evaluation count/order must stay.
-  const compute = program.computeOrder.map((name: string, i: number) => {
-    const alias = `${prefix}compute_${i}`;
-    animations[alias] = name;
-    return alias;
-  });
-  const scripts: Record<string, any> = {
-    initialize: program.initializeSources,
-    ...(program.preAnimationSources.length ? { pre_animation: program.preAnimationSources } : {}),
-    animate: [...compute, deformable || scene.curveChains ? outputAlias : { [outputAlias]: program.names.get('v.active') }],
-    should_update_bones_and_effects_offscreen: true
-  };
+  const schedule = runtimeSchedule(scene,program,animationId,prefix);
   files.set(paths.definitionPath, jsonBytes({
     [targetKey(options.targetKind)]: { description: {
-      animations, scripts, queryable_geometry: options.geometryAlias.trim()
+      animations:schedule.aliases, scripts:schedule.scripts, queryable_geometry: options.geometryAlias.trim()
     } }
   }));
-  files.set(paths.animationPath, jsonBytes({
-    animations: { ...program.computeAnimations, [animationId]: program.animation() }
-  }));
-  addGeometryFragments(files, source, scene.geometry, options);
+  files.set(paths.animationPath, jsonBytes({animations:schedule.animations}));
+  addGeometryFragments(files, source, schedule.geometry, options);
   const bindDiagnostics=scene.curveChains
     ?simulateCurveChainScene(scene.curveChains,curveChainBindPoses(scene.curveChains.geometry)).diagnostics():[];
   const liveDiagnostics=previewDiagnostics.filter(d=>scene.curveChains?.chains.some(c=>c.groupUuid===d.groupUuid));
@@ -139,19 +125,17 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
     diagnostics,warnings
   }));
   const rigid=deformable?scene.rigid:scene;
-  const expressions:string[]=[...program.initializeSources,...program.preAnimationSources,
-    ...Object.values(program.computeAnimations).map((a:any)=>a.anim_time_update)];
   const stats={
     particles:deformable?scene.points.length:0,
     tiles:deformable?scene.tiles.length:0,
-    helpers:scene.geometry.bones.length-source.bones.length,
+    helpers:schedule.geometry.bones.length-source.bones.length,
     flexiblePairs:deformable?colliderPairBudget(scene):0,
     rigidPairs:rigid?.rig.shapePairs.length??0,
     flexibleIterations:deformable?program.phases?.iterations??Math.max(...scene.owners.map(o=>o.iterations)):0,
     rigidIterations:rigid?.rig.bodies.length?scene.document.world.solverIterations:0,
-    definitions:Object.keys(program.computeAnimations).length,
-    calls:program.computeOrder.length,
-    maxExpression:expressions.reduce((n,s)=>Math.max(n,s.length),0),
+    definitions:schedule.definitions,
+    calls:schedule.calls,
+    maxExpression:schedule.maxExpression,
     jsonBytes:[...files.values()].reduce((n,data)=>n+data.byteLength,0)
   };
   return { files, program, diagnostics, warnings, stats };

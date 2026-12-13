@@ -138,7 +138,7 @@ test('animated pin release restores surface contact without relocating a hard pi
 });
 
 function alex(collisionBones=['head','upper']) {
-  const model=JSON.parse(fs.readFileSync('examples/alex.bbmodel','utf8'));
+  const model=JSON.parse(fs.readFileSync('examples/alex/alex.bbmodel','utf8'));
   const elements=new Map<string,any>(model.elements.map((c:any)=>[c.uuid,c]));
   const geometry:any={description:{identifier:'geometry.alex',texture_width:64,texture_height:64},bones:[]},bindings:any[]=[];
   const walk=(group:any,parent?:string,path:string[]=[])=>{

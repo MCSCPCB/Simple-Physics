@@ -7,7 +7,7 @@ import {
 import { physicsStore } from '../state/store';
 import type { VirtualObjectKind, VirtualPhysicsObject } from '../types/physics';
 import { defineVueComponent } from './vue-component';
-import { parameterDialog, editPointWeights, changeDocument, weightLabels } from './authoring-tools';
+import { parameterDialog, editPointWeights, changeDocument, weightLabels, editFx } from './authoring-tools';
 
 const VIRTUAL_HINTS = {
   enabled: '参与物理模拟（隐藏仅影响视图显示）',
@@ -172,7 +172,8 @@ const VIRTUAL_PANEL_TEMPLATE = /* html */ `
       <div :title="fieldStrengthHint" class="sp_bar">
         <label :title="fieldStrengthHint">{{ selectedVirtual.fieldType === 'wind' && selectedVirtual.flow > 0 ? '目标风速' : '强度' }}</label>
         <div class="sp_field">
-          <input :title="fieldStrengthHint" class="dark_bordered" type="number" step="0.5" v-model.number="selectedVirtual.strength" @change="onParamChange" />
+          <input :title="fieldStrengthHint" class="dark_bordered" type="number" step="0.5" :disabled="!!selectedVirtual.fx.field_strength" v-model.number="selectedVirtual.strength" @change="onParamChange" />
+          <button class="sp_fx" :class="{active:selectedVirtual.fx.field_strength}" :title="selectedVirtual.fx.field_strength || '强度表达式'" @click="editFx('field','field_strength','力场强度')">fx</button>
           <div class="sp_inline_btn" title="强度动画..." @click="parameterCurve">
             <i class="material-icons">timeline</i>
           </div>
@@ -181,19 +182,30 @@ const VIRTUAL_PANEL_TEMPLATE = /* html */ `
       <div :title="hints.quadraticDrag" class="sp_bar" v-if="selectedVirtual.fieldType === 'drag'">
         <label :title="hints.quadraticDrag">二次阻力</label>
         <div class="sp_field">
-          <input :title="hints.quadraticDrag" class="dark_bordered" type="number" min="0" max="100" step="0.1" v-model.number="selectedVirtual.quadraticDrag" @change="onParamChange" />
+          <input :title="hints.quadraticDrag" class="dark_bordered" type="number" min="0" max="100" step="0.1" :disabled="!!selectedVirtual.fx.quadraticDrag" v-model.number="selectedVirtual.quadraticDrag" @change="onParamChange" />
+          <button class="sp_fx" :class="{active:selectedVirtual.fx.quadraticDrag}" :title="selectedVirtual.fx.quadraticDrag || '二次阻力表达式'" @click="editFx('field','quadraticDrag','二次阻力')">fx</button>
         </div>
       </div>
       <div :title="hints.flow" class="sp_bar" v-if="selectedVirtual.fieldType === 'wind'">
         <label :title="hints.flow">流速趋近率</label>
         <div class="sp_field">
-          <input :title="hints.flow" class="dark_bordered" type="number" step="0.1" min="0" v-model.number="selectedVirtual.flow" @change="onParamChange" />
+          <input :title="hints.flow" class="dark_bordered" type="number" step="0.1" min="0" :disabled="!!selectedVirtual.fx.flow" v-model.number="selectedVirtual.flow" @change="onParamChange" />
+          <button class="sp_fx" :class="{active:selectedVirtual.fx.flow}" :title="selectedVirtual.fx.flow || '流速趋近率表达式'" @click="editFx('field','flow','流速趋近率')">fx</button>
         </div>
       </div>
       <div :title="hints.noise" class="sp_bar" v-if="selectedVirtual.fieldType === 'wind'">
         <label :title="hints.noise">噪波量</label>
         <div class="sp_field">
           <input :title="hints.noise" class="dark_bordered" type="number" step="0.1" min="0" v-model.number="selectedVirtual.noiseAmount" @change="onParamChange" />
+        </div>
+      </div>
+      <div class="sp_bar" title="以力场中心为界，沿力场箭头方向为正侧">
+        <label>作用区域</label>
+        <div class="sp_field">
+          <select class="bb_select_native" v-model="selectedVirtual.side" @change="onParamChange">
+            <option value="both">两侧</option><option value="positive">仅正侧</option><option value="negative">仅负侧</option>
+          </select>
+          <button class="sp_fx" :class="{active:selectedVirtual.fx.weight}" :title="selectedVirtual.fx.weight || '逐点权重表达式'" @click="editFx('field','weight','逐点权重')">fx</button>
         </div>
       </div>
       <div :title="hints.falloffType" class="sp_bar">
@@ -501,6 +513,7 @@ export function createVirtualObjectsPanel(): Panel {
       }
     },
     methods: {
+      editFx,
       toggleVisibility(id: string) {
         physicsStore.toggleVirtualObjectVisibility(id);
       },

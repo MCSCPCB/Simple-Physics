@@ -6,6 +6,7 @@ import { deformableSelectionPoints } from '../runtime/deformable-geometry';
 import { rigidCollisionShapes, collisionShapes } from '../runtime/collision-shapes';
 import { boneFrames, toWorld } from '../runtime/ragdoll/rig.js';
 import type { PhysicsProjectDocument, GroupPhysicsData, PinZoneObject, ParameterTrack } from '../types/physics';
+import { fxPlan } from '../runtime/fx';
 
 export const weightLabels={pin:'固定',goal:'目标跟随',mass:'质量',stiffness:'刚度',damping:'阻尼'};
 const groupOptions=()=>Object.fromEntries(physicsStore.state.groupsList.map(g=>[g.uuid,g.name]));
@@ -31,6 +32,34 @@ export function formDialog(title:string,form:Record<string,any>,confirm:(values:
       }catch(e){error(e);return false;}
     }
   }).show();
+}
+const fxHints:Record<string,string>={
+  gravity:'重力倍率，可为负数。例：q.is_in_water ? -0.2 : 1',
+  damping:'阻尼倍率（0–100）。例：v.drag',
+  pin:'钉固倍率（0–1）。例：q.property(\'demo:released\') ? 0 : 1',
+  goal:'目标跟随倍率（0–1）',animated:'1 跟随动画，0 交给物理。',active:'1 运行，0 暂停。',
+  impulse:'从低于 0.5 变为 ≥ 0.5 时触发一次；留空为启动时一次。',
+  weight:'0–1。世界坐标 t.x/y/z（格）、速度 t.vx/vy/vz（格/秒）、t.axial、t.distance、t.radius（模型单位）。例：t.y < v.level ? 1 : 0',
+  field_strength:'强度（−100 至 100；阻力不低于 0）。例：v.wind',
+  flow:'风速趋近率（0–100）。0 表示按加速度施力。',quadraticDrag:'二次阻力（0–100）。例：q.is_in_water ? 3 : 0.3'
+};
+export function editFx(kind:'group'|'field'|'world',key:string,label:string){
+  const id=kind==='group'?physicsStore.state.selectedGroupUuid:physicsStore.state.selectedVirtualId;
+  const config=(doc:PhysicsProjectDocument):Record<string,string>=>{
+    if(kind==='world')return doc.world.fx;
+    if(kind==='group')return doc.groups[id!].fx;
+    const field=doc.virtualObjects.find(v=>v.id===id);
+    if(field?.kind!=='force_field')throw new Error('找不到所选力场。');
+    return field.fx;
+  };
+  formDialog(`${label} · Molang`,{
+    source:{label:'表达式',type:'textarea',height:90,value:config(physicsStore.state.document)[key],
+      description:(fxHints[key]??'世界坐标速度增量（格/秒，−100 至 100）。')+' 留空恢复默认设置。'}
+  },values=>changeDocument(doc=>{
+    config(doc)[key]=String(values.source??'').trim();
+    const inputs=fxPlan(doc).keys;
+    doc.world.previewInputs=doc.world.previewInputs.filter(v=>inputs.has(v.key));
+  }));
 }
 function meshPoints(group:GroupPhysicsData){
   return deformableSelectionPoints(group,currentGeometry(),physicsStore.getBoneBindings(),physicsStore.state.document);

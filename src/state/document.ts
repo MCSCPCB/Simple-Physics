@@ -4,6 +4,7 @@ import {
   createConstraintObject, createForceFieldObject, createPinZoneObject, createCurveChainReference, createCurveChainFrame
 } from '../presets/physics-presets';
 import type { PhysicsProjectDocument } from '../types/physics';
+import { fxPlan } from '../runtime/fx';
 
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const object = (value: unknown): value is Record<string, any> =>
@@ -27,6 +28,7 @@ function merge(template: any, input: any, path: string): any {
       : path.endsWith('.referencePoints') ? { key:'',position:[0,0,0] }
       : path.endsWith('.compoundShapes') ? { bone: '', cube: 0, shape: 'box' }
       : path === 'tracks' ? { target: '', property: 'pin', enabled: true, loop: false, keyframes: [] }
+      : path === 'world.previewInputs' ? { key:'', value:0 }
       : path.endsWith('.keyframes') ? { time: 0, value: 1 } : undefined;
     if (entry) return input.map((v, i) => merge(entry, v, `${path}[${i}]`));
     return input.map((v, i) => {
@@ -81,6 +83,11 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
   }
   result.world = merge(result.world, input.world, 'world');
   const w = result.world;
+  bounds(w.motion.multiplier,'运动继承倍率',0,10);
+  bounds(w.motion.maxSpeed,'最大继承速度',.01,80);
+  bounds(w.motion.captureSeconds,'运动捕获时间',0,.25);
+  if(w.previewInputs.length>512||new Set(w.previewInputs.map(i=>i.key)).size!==w.previewInputs.length)
+    fail('world.previewInputs','预览输入过多或重复');
   bounds(w.unitsPerMeter, 'world.unitsPerMeter', 0.001, 100000);
   bounds(w.timeScale, 'world.timeScale', 0, 10);
   choice(w.virtualGround.mode, ['plane', 'terrain'], 'world.virtualGround.mode');
@@ -100,6 +107,8 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     if (!safeKey(id)) fail('groups', '非法组标识');
     const g = merge(createDefaultGroupPhysics(id), raw, `groups.${id}`);
     g.groupUuid = id;
+    if(g.impulse.length!==3||g.impulse.some((v:unknown)=>typeof v!=='number'||Math.abs(v)>100))
+      fail(id,'瞬时速度需要三个 -100 至 100 的数值');
     validateCurveChain(g.curveChain,id);
     const references=new Set<string>();
     for(const point of g.referencePoints){
@@ -186,6 +195,7 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
       value.scale.forEach((n:number)=>bounds(n,`${raw.id}.scale`,.000001,10000));
     }
     if(value.kind==='force_field'){
+      choice(value.side,['both','positive','negative'],`${raw.id}.side`);
       bounds(value.quadraticDrag,raw.id,0,100);
       bounds(value.coneAngle,raw.id,.1,89.9);
       bounds(value.axialDistance,raw.id,0,100000);
@@ -212,8 +222,12 @@ export function normalizeDocument(input: unknown): PhysicsProjectDocument {
     return value;
   });
   validateCurveChainOwnership(result);
+  fxPlan(result);
   for(const track of result.tracks){
     const group=result.groups[track.target];
+    const field=result.virtualObjects.find(v=>v.id===track.target);
+    if(track.enabled&&(track.property==='field_strength'?field?.kind==='force_field'&&field.fx.field_strength:group?.fx[track.property]))
+      fail(track.target,'同一参数不能同时使用表达式和已启用的关键帧轨道，请先关闭其中一个');
     if(track.property==='field_strength'){
       if(!result.virtualObjects.some(v=>v.id===track.target&&v.kind==='force_field'))fail(track.target,'轨道引用的力场不存在');
     }else if(!group)fail(track.target,'轨道引用的分组不存在');

@@ -292,6 +292,9 @@ export interface FieldWeights {
 /** 单个 Group（骨骼组）挂载的全部物理组件集合 */
 export interface GroupPhysicsData {
   groupUuid: string;
+  fx: Record<'gravity'|'damping'|'pin'|'goal'|'active'|'animated'|'impulse'|'vx'|'vy'|'vz',string>;
+  /** World-space velocity change, in blocks/s. Without a trigger, applied at activation. */
+  impulse: Vec3;
   curveChain: CurveChainConfig;
   rigidBody: RigidBodyConfig;
   cloth: ClothConfig;
@@ -340,6 +343,8 @@ export type ForceFieldFalloff = 'sphere' | 'tube' | 'cone';
 
 export interface ForceFieldObject extends VirtualObjectBase {
   kind: 'force_field';
+  fx: Record<'field_strength'|'quadraticDrag'|'flow'|'weight',string>;
+  side: 'both'|'positive'|'negative';
   fieldType: ForceFieldType;
   shape: ForceFieldShape;
   strength: number;
@@ -453,6 +458,9 @@ export type VirtualPhysicsObject =
 // ============================================================================
 
 export interface PhysicsWorldConfig {
+  fx: { gravity: string };
+  motion: { inherit: boolean; multiplier: number; maxSpeed: number; captureSeconds: number };
+  previewInputs: Array<{ key: string; value: number }>;
   /** 启用重力 */
   useGravity: boolean;
   /** 重力向量 (m/s^2)，默认 [0, -9.81, 0] */

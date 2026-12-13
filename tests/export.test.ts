@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import JSZip from 'jszip';
 import {createDefaultProjectDocument,createDefaultGroupPhysics,createPinZoneObject} from '../src/presets/physics-presets';
 import {createPhysicsScene,isDeformable} from '../src/runtime/scene';
+import {curveChainBindPoses} from '../src/runtime/curve-chain';
+import {fragmentRuntime} from './fragment-runtime';
 import {buildPhysicsFragments,buildBakedFragments,geometryFragment,exportFileName,safePath,zipPack,validateExportOptions} from '../src/io/archive';
 import {PackageRuntime} from '../src/io/package-runtime';
 import {openNativeModel,openPhysicsExportDialog,exportOptions,exportTargetFields,defaultPhysicsFileName} from '../src/ui/package-dialogs';
@@ -146,11 +148,16 @@ test('rigid fragment ZIP contains only its runtime animation and required integr
   const description=verifyAnimationReferences(parsed);
   assert.deepEqual(Object.keys(description).sort(),['animations','queryable_geometry','scripts']);
   assert.equal(description.queryable_geometry,'default');
-  assert.deepEqual(description.scripts.animate.slice(0,-1).map((a:string)=>description.animations[a]),program.computeOrder);
-  assert.equal(Object.keys(description.animations).length,program.computeOrder.length+1);
-  assert.equal(Object.values(description.scripts.animate.at(-1))[0],program.names.get('v.active'));
-  assert.deepEqual(description.scripts.initialize,program.initializeSources);
-  assert.ok(!description.scripts.pre_animation);
+  const order=description.scripts.animate.map((a:any)=>typeof a==='string'?a:Object.keys(a)[0]);
+  assert.deepEqual(order.filter((a:string)=>a.includes('_compute_')).map((a:string)=>description.animations[a]),program.computeOrder);
+  assert.equal(new Set(order).size,order.length);
+  assert.equal(Object.keys(description.animations).length,order.length);
+  assert.match(order[0],/_prepare$/);assert.match(order.at(-2),/_finish$/);
+  assert.equal(Object.values(description.scripts.animate.at(-1))[0],'v.sp_rt_show');
+  assert.ok(description.scripts.pre_animation.some((s:string)=>s.includes('v.sp_enabled=1;')));
+  const runtime=fragmentRuntime(files,curveChainBindPoses(f.geometry));
+  assert.deepEqual(runtime.frame(0).outputs,{});runtime.frame(.05);
+  assert.ok(runtime.frame(.1).outputs.body);
   assert.equal(JSON.stringify([f.document,f.geometry]),before);
   assert.deepEqual([...buildPhysicsFragments(f.scene,options).files], [...files]);
 });
@@ -179,13 +186,21 @@ test('cloth, soft body and mixed model fragments reconstruct only the generated 
       if(existing)Object.assign(existing,edit);
       else merged.bones.push(edit);
     }
+    const tileRoots=f.scene.tiles.map(t=>t.bones[0]);
+    const mesh=merged.bones.find(b=>b.name===tileRoots[0])!.parent;
+    assert.ok(mesh&&merged.bones.some(b=>b.name===mesh));
+    const rest=merged.bones.find(b=>b.parent==='cloth'&&b.cubes?.length);
+    assert.deepEqual(rest?.cubes,f.geometry.bones[1].cubes);
+    merged.bones=merged.bones.filter(b=>b.name!==mesh&&b!==rest);
+    for(const b of merged.bones)if(tileRoots.includes(b.name)){
+      assert.equal(b.parent,mesh);delete b.parent;
+    }
     assert.deepEqual(merged,f.scene.geometry);
     assert.deepEqual(fileUnder(parsed,'render_controllers'),{
       render_controllers:{'controller.render.subject':{rebuild_animation_matrices:true}}
     });
     const d=verifyAnimationReferences(parsed);
-    assert.equal(typeof d.scripts.animate.at(-1),'string');
-    const output=fileUnder(parsed,'animations').animations[d.animations[d.scripts.animate.at(-1)]];
+    const output=fileUnder(parsed,'animations').animations[d.animations[Object.keys(d.scripts.animate.at(-1))[0]]];
     assert.ok(output.bones[f.scene.tiles[0].bones[0]]);
     assert.equal(Boolean(output.bones.body),kind==='mixed');
     assert.equal(files.size,4);
@@ -194,6 +209,94 @@ test('cloth, soft body and mixed model fragments reconstruct only the generated 
     assert.ok(largest<65536,`${kind}: ${largest} characters`);
     assert.equal(JSON.stringify([f.geometry,f.document]),before);
   }
+});
+
+for(const kind of ['rigid','cloth','soft','mixed'] as const){
+  test(`live JSON: ${kind} takes over, deduplicates, isolates UI, releases and restarts`,()=>{
+    const f=fixture(kind),poses=curveChainBindPoses(f.geometry);
+    const {files,program,stats}=buildPhysicsFragments(f.scene,{...options,targetKind:kind==='cloth'?'attachable':'entity'});
+    const {scope,frame,clocks}=fragmentRuntime(files,poses,"q.property('demo:active')==2");
+    const read=(name:string)=>scope.v[program.names.get('v.'+name).slice(2)];
+    const rigid=kind==='rigid'||kind==='mixed',flex=kind!=='rigid';
+    const output=rigid?'body':(f.scene as any).tiles[0].bones[0];
+    let x=0,requested=0;
+    scope.q.property=(key:string)=>{
+      assert.equal(key,'demo:active');assert.ok(!scope.q.is_in_ui&&!scope.v.is_paperdoll);
+      return requested;
+    };
+    scope.q.position=(i:number)=>i===0?x:0;
+    const off=(result:ReturnType<typeof frame>)=>{
+      assert.equal(result.queries.length,0);assert.ok(!result.outputs[output]);
+      assert.ok(!result.calls.some(alias=>/_compute_|_physics$|_init_/.test(alias)));
+      if(flex){
+        assert.equal(result.outputs.sp_display_0.scale,0);
+        assert.equal(result.outputs.sp_display_1.scale,1);
+      }
+    };
+    off(frame(0,.05,true));x=.1;off(frame(.05));x=.2;off(frame(.1));
+    requested=2;x=.3;poses.body.t.x=4;
+    const first=frame(.15);
+    assert.ok(first.outputs[output]);assert.ok(first.queries.length);
+    assert.equal(first.calls.length,stats.calls+(flex?2:1));
+    if(rigid){
+      assert.equal(read('tick'),0);assert.equal(read('pose0tx'),4);
+      assert.ok(Math.abs(read('b0vx')-2)<1e-5);
+    }
+    if(flex){
+      assert.equal(first.outputs.sp_display_0.scale,1);
+      assert.equal(first.outputs.sp_display_1.scale,0);
+      assert.equal(read('dcellstamp'),1);assert.equal(read('dsteps'),0);
+      assert.ok(Math.abs(read('dv0x')-32)<1e-5);
+    }
+    const next=frame(.2);
+    assert.ok(!next.calls.some(alias=>alias.includes('_init_')));
+    if(rigid)assert.ok(read('tick')>0);
+    if(flex)assert.equal(read('dcellstamp'),2);
+    const before=structuredClone(scope.v);
+    scope.q.is_in_ui=1;off(frame(10,.05,true));scope.q.is_in_ui=0;
+    scope.v.is_paperdoll=1;off(frame(.01));scope.v.is_paperdoll=0;
+    const duplicate=frame(.2,.05,true);
+    assert.deepEqual(duplicate.outputs,next.outputs);
+    assert.equal(duplicate.queries.length,0);
+    for(const key of program.names.values())assert.deepEqual(scope.v[key.slice(2)],before[key.slice(2)],key);
+    requested=0;off(frame(.25,.05,true));
+    if(rigid)assert.equal(read('active'),0);
+    if(flex)assert.equal(read('dready'),0);
+    requested=2;x=100;poses.body.t.x=-3;poses.cloth.t.x=-3;
+    const again=frame(.3);
+    assert.ok(again.outputs[output]);assert.ok(again.queries.length);
+    if(rigid){assert.equal(read('pose0tx'),-3);assert.equal(read('tick'),0);assert.equal(read('b0vx'),0);}
+    if(flex){assert.equal(read('dcellstamp'),1);assert.equal(read('dv0x'),0);}
+    clocks.clear();off(frame(.35));off(frame(.4));assert.ok(frame(.45).outputs[output]);
+    off(frame(1));off(frame(1.05));assert.ok(frame(1.1).outputs[output]);
+    off(frame(0));off(frame(.05));assert.ok(frame(.1).outputs[output]);
+  });
+}
+
+test('live JSON: scale belongs to the sampled pose, tracks restart and inherited speed is bounded',()=>{
+  const f=fixture();
+  f.document.tracks.push({target:'body',property:'damping',enabled:true,loop:false,
+    keyframes:[{time:0,value:1},{time:1,value:.5}]});
+  const scene=createPhysicsScene(f.document,f.geometry,f.bindings);
+  const {files,program}=buildPhysicsFragments(scene,options);
+  const {scope,frame}=fragmentRuntime(files,curveChainBindPoses(f.geometry),'v.requested');
+  const read=(name:string)=>scope.v[program.names.get('v.'+name).slice(2)];
+  scope.v.requested=0;
+  let position=0;
+  scope.q.position=(i:number)=>i===1?0:position;
+  frame(0);position=1;frame(.05);
+  scope.v.requested=1;scope.q.model_scale=1/8;position=2;
+  const takeover=frame(.1);
+  assert.deepEqual(takeover.outputs.body.scale,[.5,.5,.5]);
+  assert.equal(read('body_to_world'),1/16);
+  assert.equal(read('sp_clock_start'),.1);
+  assert.ok(Math.abs(Math.hypot(read('b0vx'),read('b0vz'))-24)<1e-6);
+  scope.v.requested=0;
+  assert.deepEqual(frame(.15).outputs,{});
+  scope.v.requested=1;
+  assert.deepEqual(frame(.2).outputs.body.scale,[1,1,1]);
+  assert.equal(read('sp_clock_start'),.2);
+  assert.equal(read('b0vx'),0);
 });
 
 test('exported persistent variables use a compact plugin prefix while quoted bone names stay literal',()=>{
@@ -338,7 +441,7 @@ test('successful curve pack export surfaces residual and unreachable warnings af
 });
 
 test('Alex soft and hair fragment exports retain bounded Molang without unrelated source bones',t=>{
-  const model=JSON.parse(fs.readFileSync('examples/alex.bbmodel','utf8'));
+  const model=JSON.parse(fs.readFileSync('examples/alex/alex.bbmodel','utf8'));
   const elements=new Map<string,any>(model.elements.map((c:any)=>[c.uuid,c]));
   const geometry:Geometry={description:{identifier:'geometry.alex',texture_width:model.resolution.width,texture_height:model.resolution.height},bones:[]};
   const bindings:any[]=[],rotation=(r:number[]=[0,0,0])=>[-r[0],-r[1],r[2]];

@@ -362,7 +362,7 @@ test('real Three geometry keeps two flat-face textures at distinct depths withou
 });
 
 function alex(){
-  const model=JSON.parse(fs.readFileSync('examples/alex.bbmodel','utf8')),elements=new Map<string,any>(model.elements.map((c:any)=>[c.uuid,c]));
+  const model=JSON.parse(fs.readFileSync('examples/alex/alex.bbmodel','utf8')),elements=new Map<string,any>(model.elements.map((c:any)=>[c.uuid,c]));
   const geometry:any={description:{identifier:'geometry.alex',texture_width:model.resolution.width,texture_height:model.resolution.height},bones:[]},bindings:any[]=[];
   const rotation=(r:number[]=[0,0,0])=>[-r[0],-r[1],r[2]];
   const walk=(g:any,parent?:string,path:string[]=[])=>{

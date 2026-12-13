@@ -495,6 +495,27 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
 .sp_inline_btn i.material-icons {
   font-size: 16px;
 }
+.sp_panel_shell button.sp_fx {
+  flex: 0 0 26px;
+  min-width: 0;
+  padding: 0;
+  font-weight: bold;
+  font-style: italic;
+  color: var(--color-subtle_text);
+}
+.sp_panel_shell button.sp_fx.active {
+  background: var(--color-accent);
+  color: var(--color-accent_text);
+}
+.sp_panel_shell button.sp_fx_value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sp_bar.sp_fx_input > label { width: 60%; }
 
 /* 布料选边钉固（简洁 4 边 + 顶两角勾选网格） */
 .sp_pin_grid {

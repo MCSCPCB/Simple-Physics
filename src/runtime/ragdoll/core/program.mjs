@@ -131,10 +131,12 @@ export function activate(rig) {
 function interpolatedBodies(rig) {
   return rig.bodies.map((body,i)=>{
     const b=`v.b${i}`;
-    if(body.animated)return [copy(`v.render${i}`,`v.kin${i}`),copy(`v.render${i}q`,`v.kin${i}q`,quat)];
-    return [axes.map(k=>A(`v.render${i}${k}`,`${b}prev${k}+(${b}${k}-${b}prev${k})*v.alpha`)),
+    const prescribed=[copy(`v.render${i}`,`v.kin${i}`),copy(`v.render${i}q`,`v.kin${i}q`,quat)];
+    if(body.animated&&!body.driven)return prescribed;
+    const simulated=[axes.map(k=>A(`v.render${i}${k}`,`${b}prev${k}+(${b}${k}-${b}prev${k})*v.alpha`)),
       A("t.sign",`(${dot(b+"q",b+"prevq",quat)})<0?-1:1`),
       quat.map(k=>A("t.q"+k,`${b}prevq${k}+(${b}q${k}*t.sign-${b}prevq${k})*v.alpha`)),normalize("t.q",quat),copy(`v.render${i}q`,"t.q",quat)];
+    return body.driven?If(body.driven,prescribed,simulated):simulated;
   });
 }
 
@@ -235,6 +237,6 @@ export function createProgram(model, {preview=false,reservedNames=[],id="generat
   return compilePrograms([{name:id,rig:model,initialize,frameChunks:frameBlocks,rootOutputs}],{reservedNames})[0];
 }
 
-export const testMath={...Object.fromEntries(["sqrt","abs","min","max","floor","ln","pow"].map(k=>[k,k==="ln"?Math.log:Math[k]])),random:(a,b)=>a+(b-a)*Math.random(),
+export const testMath={...Object.fromEntries(["sqrt","abs","min","max","floor","ceil","trunc","round","exp","ln","pow"].map(k=>[k,k==="ln"?Math.log:Math[k]])),random:(a,b)=>a+(b-a)*Math.random(),
   sin:x=>Math.sin(x*Math.PI/180),cos:x=>Math.cos(x*Math.PI/180),acos:x=>Math.acos(x)*180/Math.PI,asin:x=>Math.asin(x)*180/Math.PI,atan2:(y,x)=>Math.atan2(y,x)*180/Math.PI,
   clamp:(v,a,b)=>Math.min(b,Math.max(a,v)),mod:(a,b)=>a%b,lerp:(a,b,t)=>a+(b-a)*t};

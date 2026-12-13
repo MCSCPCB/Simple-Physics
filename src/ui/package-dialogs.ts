@@ -47,13 +47,13 @@ export function exportOptions(result: Record<string, any>, fileName?: string): E
 function confirmFragments(stats:FragmentStats):Promise<boolean>{
   const s=stats;
   const lines=[
-    `计算动画 ${s.definitions} 个 · 每次更新按序调用 ${s.calls} 次`,
+    `计算及运行管理动画 ${s.definitions} 个 · 按序安排 ${s.calls} 次调用（含首次初始化）`,
     `最长计算或初始化表达式 ${s.maxExpression} 字符 · JSON ${(s.jsonBytes/1024).toFixed(1)} KiB（压缩前）`,
     `辅助骨骼 ${s.helpers} 根`,
     ...(s.particles?[`柔体：${s.particles} 粒子 · ${s.tiles} 面片 · 最多 ${s.flexibleIterations} 轮/子步`,
       `柔体与碰撞体候选 ${s.flexiblePairs} 对/轮`]:[]),
     ...(s.rigidIterations?[`刚体：${s.rigidPairs} 对形状候选 · ${s.rigidIterations} 轮/子步`]:[]),
-    'ZIP 仅含合并用片段。触发条件由资源包自行设置。'
+    'ZIP 仅含合并用片段。将 animate 按原顺序追加到驱动动画后。默认常开；按需修改 pre_animation 中 v.sp_enabled=1 的右侧，不要给整组调用套条件。'
   ];
   return new Promise(resolve=>Blockbench.showMessageBox({
     title:'导出预检 · 资源包片段',icon:'analytics',message:lines.join('\n\n'),

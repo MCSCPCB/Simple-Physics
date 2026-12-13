@@ -2,6 +2,9 @@ import { PHYSICS_MODE_ID, PLUGIN_ID, isSupportedProject } from '../constants';
 import { terrainOriginOffset } from '../runtime/terrain';
 import { physicsStore } from '../state/store';
 import { defineVueComponent } from './vue-component';
+import { editFx } from './authoring-tools';
+import { fxPlan } from '../runtime/fx';
+import { getPhysicsPreviewHook } from '../hooks/preview';
 
 export interface WorldPanelCallbacks {
   onOpenModel: () => void;
@@ -22,6 +25,7 @@ const WORLD_PANEL_TEMPLATE = /* html */ `
       <label>重力</label>
       <div class="sp_field">
         <input type="checkbox" v-model="ui.document.world.useGravity" @change="onParamChange" />
+        <button v-if="ui.document.world.useGravity" class="sp_fx" :class="{active:ui.document.world.fx.gravity}" :title="ui.document.world.fx.gravity || '世界重力倍率表达式'" @click="editFx('world','gravity','世界重力倍率')">fx</button>
       </div>
     </div>
 
@@ -105,6 +109,47 @@ const WORLD_PANEL_TEMPLATE = /* html */ `
       </div>
     </div>
 
+    <div class="sp_section" v-if="inputKeys.length">
+      <div class="sp_section_head" @click="foldInputs = !foldInputs">
+        <i class="material-icons">{{ foldInputs ? 'expand_more' : 'chevron_right' }}</i>
+        <span>预览输入 · {{ui.preview.playback==='stopped'?'初值':'临时调试'}}</span>
+      </div>
+      <template v-if="foldInputs">
+        <div class="sp_bar sp_fx_input" v-for="key in inputKeys" :key="key">
+          <label :title="key">{{key}}</label>
+          <div class="sp_field">
+            <input type="number" step="any" class="dark_bordered" :value="inputValue(key)"
+              @input="inputDraft={key:key,text:$event.target.value}" @blur="inputDraft=null"
+              @change="setInput(key,$event.target)" />
+          </div>
+        </div>
+      </template>
+    </div>
+    <div class="sp_section">
+      <div class="sp_section_head" @click="foldMotion = !foldMotion">
+        <i class="material-icons">{{ foldMotion ? 'expand_more' : 'chevron_right' }}</i>
+        <span>运动交接</span>
+      </div>
+      <template v-if="foldMotion">
+        <div class="sp_bar" title="实时导出时继承物理接管前的实体速度">
+          <label>继承速度</label>
+          <div class="sp_field"><input type="checkbox" v-model="ui.document.world.motion.inherit" @change="onParamChange" /></div>
+        </div>
+        <template v-if="ui.document.world.motion.inherit">
+          <div class="sp_bar"><label>继承倍率</label><div class="sp_field">
+            <input class="dark_bordered" type="number" min="0" max="10" step="0.1" v-model.number="ui.document.world.motion.multiplier" @change="onParamChange" />
+          </div></div>
+          <div class="sp_bar" title="最大继承速度（格/秒），限制向量长度"><label>速度上限</label><div class="sp_field">
+            <input class="dark_bordered" type="number" min="0.01" max="80" step="1" v-model.number="ui.document.world.motion.maxSpeed" @change="onParamChange" />
+          </div></div>
+          <div class="sp_bar" title="接管后继续短暂观察实体速度，用于迟到的运动变化。默认关闭。"><label>延迟捕获</label><div class="sp_field">
+            <select class="bb_select_native" v-model.number="ui.document.world.motion.captureSeconds" @change="onParamChange">
+              <option value="0">关闭</option><option value="0.15">0.15 秒</option><option value="0.2">0.2 秒</option><option value="0.25">0.25 秒</option>
+            </select>
+          </div></div>
+        </template>
+      </template>
+    </div>
     <div class="sp_section">
       <div class="sp_section_head" @click="foldSolver = !foldSolver">
         <i class="material-icons">{{ foldSolver ? 'expand_more' : 'chevron_right' }}</i>
@@ -148,10 +193,38 @@ export function createPhysicsWorldPanel(callbacks: WorldPanelCallbacks): Panel {
     data() {
       return {
         ui: physicsStore.state,
+        inputDraft: null as {key:string;text:string}|null,
+        foldInputs: false,
+        foldMotion: false,
         foldSolver: false
       };
     },
+    computed: {
+      inputKeys():string[]{
+        void this.ui.revision;
+        return [...fxPlan(this.ui.document).keys];
+      }
+    },
     methods: {
+      editFx,
+      inputValue(key:string):number|string{
+        if(this.inputDraft?.key===key)return this.inputDraft.text;
+        void this.ui.preview.frame;
+        const live=this.ui.preview.playback!=='stopped'?getPhysicsPreviewHook().getInput?.(key):undefined;
+        return live??this.ui.document.world.previewInputs.find(v=>v.key===key)?.value??0;
+      },
+      setInput(key:string,input:HTMLInputElement){
+        this.inputDraft=null;
+        const value=input.valueAsNumber;
+        if(!Number.isFinite(value)){input.value=String(this.inputValue(key));return;}
+        if(this.ui.preview.playback!=='stopped'){
+          if(!getPhysicsPreviewHook().setInput?.(key,value))input.value=String(this.inputValue(key));
+          return;
+        }
+        const world=this.ui.document.world;
+        world.previewInputs=[...world.previewInputs.filter(v=>v.key!==key),{key,value}];
+        physicsStore.notifyDocumentChanged();
+      },
       onQualityChange(val: string) {
         if (val === 'draft' || val === 'standard' || val === 'high') {
           physicsStore.applyWorldQualityPreset(val);

@@ -36,6 +36,35 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   private seekVersion=0;
   private baking=false;
   private impulses:Array<{frame:number;kind:PreviewTestImpulseKind}>=[];
+  private inputChanges=new Map<number,Map<string,number>>();
+  getInput(key:string) {
+    const simulation=this.state?.simulation;
+    return simulation&&'inputs' in simulation?simulation.inputs.get(key):undefined;
+  }
+  setInput(key:string,value:number){
+    const state=this.state;
+    if(!state||!('inputs' in state.simulation))return false;
+    if(this.baking||!Number.isFinite(value))return true;
+    this.seekVersion++;physicsStore.cancelPendingSeek(state.animationTime);
+    const frame=Math.round(state.animationTime*60);
+    for(const f of this.inputChanges.keys())if(f>frame)this.inputChanges.delete(f);
+    state.simulation.inputs.set(key,value);
+    this.inputChanges.set(frame,new Map(state.simulation.inputs));
+    this.history.truncate(frame);
+    return true;
+  }
+  private replayInputs(frame:number,seek=false){
+    const state=this.state;
+    if(!state||!('inputs' in state.simulation)||!this.inputChanges.size)return;
+    let values=this.inputChanges.get(frame);
+    if(!values&&seek){
+      for(const [f,entry] of this.inputChanges)if(f<=frame)values=entry;
+      values??=new Map(state.scene.document.world.previewInputs.map(i=>[i.key,i.value]));
+    }
+    if(!values)return;
+    state.simulation.inputs.clear();
+    for(const [key,value] of values)state.simulation.inputs.set(key,value);
+  }
   private pointEditSession:object|null=null;
   private state: {
     project: ModelProject; groups: Group[]; root: THREE.Object3D; scene: PhysicsScene;
@@ -92,6 +121,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     this.state.simulation.setPoses(capturePose(this.state.groups,this.state.root,THREE));
     this.state.simulation.step(dt);
     const frame=Math.round(this.state.animationTime*60);
+    this.replayInputs(frame);
     this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
     if(frame%10===0)this.history.put(frame,this.state.simulation.snapshot(true));
     if(render)this.draw();
@@ -127,6 +157,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     let completed=false;
     try {
       state.simulation.restore(checkpoint.snapshot);
+      this.replayInputs(checkpoint.frame,true);
       state.animationTime=checkpoint.frame/60;
       let slice=performance.now();
       for(let frame=checkpoint.frame+1;frame<=target;frame++){
@@ -134,6 +165,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
         state.animationTime=frame/60;this.sampleAnimation(time);
         state.simulation.setPoses(capturePose(state.groups,state.root,THREE));
         state.simulation.step(1/60);
+        this.replayInputs(frame);
         this.impulses.filter(e=>e.frame===frame).forEach(e=>this.applyImpulse(e.kind));
         if(frame%10===0&&frame<target)this.history.put(frame,state.simulation.snapshot(true));
         if(performance.now()-slice>12&&frame<target){
@@ -261,7 +293,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
   }
   onReset(): void {
     this.editor.cancelDrag?.();
-    this.seekVersion++;this.history.clear();this.impulses=[];
+    this.seekVersion++;this.history.clear();this.impulses=[];this.inputChanges.clear();
     const state = this.state;
     this.state = null;
     if (state?.scene?.curveChains) physicsStore.state.revision++;

@@ -8,6 +8,7 @@ import {createPhysicsScene,compilePhysicsScene,simulatePhysicsScene,isQuasiStati
 import {buildPhysicsFragments,zipPack} from '../src/io/archive';
 import {executor,expression} from '../src/runtime/ragdoll/preview/evaluator.js';
 import {testMath} from '../src/runtime/ragdoll/core/program.mjs';
+import {parseMolang,fragmentRuntime} from './fragment-runtime';
 import {modelRotation,rotate,multiply,add} from '../src/runtime/ragdoll/core/math.mjs';
 import {quaternionEuler} from '../src/runtime/ragdoll/rig.js';
 import {PhysicsStore,physicsStore} from '../src/state/store';
@@ -43,40 +44,6 @@ function fixture(mode:'chain'|'segments'='segments',two=false) {
   return {document,g,geometry,bindings,scene,poses,points};
 }
 
-/** Parse the actual emitted Molang statement grammar, independently of the AST.
- * Every exported carrier gets a fresh temp scope, as Bedrock expressions do. */
-function parseMolang(text:string):any[] {
-  let p=0;
-  const balanced=(open:string,close:string)=>{
-    assert.equal(text[p],open);let depth=1,start=++p,quoted=false;
-    for(;p<text.length;p++){
-      const c=text[p];if(c==="'")quoted=!quoted;
-      if(quoted)continue;
-      if(c===open)depth++;if(c===close&&!--depth)return text.slice(start,p++);
-    }
-    throw new Error('unbalanced Molang');
-  };
-  const nodes:any[]=[];
-  while(p<text.length){
-    if(/\s|;/.test(text[p])){p++;continue;}
-    if(text.startsWith('return ',p)){p=text.indexOf(';',p)+1;continue;}
-    if(text.startsWith('loop(',p)){
-      p+=4;const content=balanced('(',')');
-      const split=content.indexOf(',{');assert.ok(split>=0);
-      assert.equal(content.at(-1),'}');
-      nodes.push({kind:'loop',count:content.slice(0,split),body:parseMolang(content.slice(split+2,-1))});
-    }else if(text[p]==='('){
-      const condition=balanced('(',')');assert.equal(text[p++],'?');
-      const yes=parseMolang(balanced('{','}'));let no:any[]=[];
-      if(text[p]===':'){p++;no=parseMolang(balanced('{','}'));}
-      nodes.push({kind:'if',test:condition,yes,no});
-    }else{
-      const end=text.indexOf(';',p),statement=text.slice(p,end),split=statement.indexOf('=');
-      assert.ok(split>0,text.slice(Math.max(0,p-100),p+160));nodes.push({kind:'set',name:statement.slice(0,split),value:statement.slice(split+1)});p=end+1;
-    }
-  }
-  return nodes;
-}
 function exportedRuntime(program:any,initialPoses:Record<string,any>) {
   let poses=initialPoses;
   const compile=executor(),scope:any={v:{},t:{},q:{life_time:0,delta_time:0,
@@ -310,6 +277,11 @@ test('curve: target-wide solver exclusivity and animated-only sockets are enforc
   exported.step(poses,1/60);
   const byName=new Map(sim.transforms().map(t=>[t.bone,t]));
   exported.transforms().filter((t:any)=>t.bone.startsWith('seg')).forEach((t:any)=>vectorNear(t.rotation,byName.get(t.bone)!.rotation));
+  const live=fragmentRuntime(buildPhysicsFragments(scene,options).files,poses);
+  assert.deepEqual(live.frame(0,.05,true).outputs,{});live.frame(.05);
+  const {outputs}=live.frame(.1);
+  assert.ok(outputs.body&&outputs.seg0);
+  assert.deepEqual(live.frame(.1,.05,true).outputs,outputs);
   f.g.curveChain.endEndpoint.parentGroupUuid='body';
   assert.throws(()=>createPhysicsScene(f.document,f.geometry,f.bindings),/普通动画骨骼/);
 });
@@ -513,14 +485,18 @@ test('curve: exported JSON carrier order executes exactly, and live warnings sur
   const poses=structuredClone(f.poses);poses.end.t.y=25;
   const live=simulatePhysicsScene(scene,poses),result=buildPhysicsFragments(scene,options,live.diagnostics());
   const files=[...result.files].map(([path,bytes])=>({path,json:JSON.parse(new TextDecoder().decode(bytes))}));
-  const animations=files.find(f=>f.path.startsWith('animations/'))!.json.animations;
-  const description=files.find(f=>f.json['minecraft:client_entity'])!.json['minecraft:client_entity'].description;
-  const order=description.scripts.animate;
-  assert.equal(typeof order.at(-1),'string','quasi-static output must not depend on a dynamic active/sleep flag');
-  const program={initializeSources:description.scripts.initialize,computeOrder:order.slice(0,-1).map((alias:string)=>description.animations[alias]),
-    computeAnimations:animations,animation:()=>animations[description.animations[order.at(-1)]],names:result.program.names};
-  const runtime=exportedRuntime(program,poses),expected=live.transforms();
-  runtime.transforms(true).forEach((t:any,i:number)=>{vectorNear(t.position,expected[i].position);vectorNear(t.rotation,expected[i].rotation);});
+  const runtime=fragmentRuntime(result.files,poses,'v.requested');
+  runtime.scope.v.requested=1;
+  assert.equal(runtime.frame(0).queries.length,0);runtime.frame(.05);
+  const {outputs}=runtime.frame(.1);
+  for(const t of live.transforms()){
+    vectorNear(outputs[t.bone].position,t.position);vectorNear(outputs[t.bone].rotation,t.rotation);
+  }
+  assert.deepEqual(runtime.frame(.1).outputs,outputs);
+  runtime.scope.v.requested=0;
+  assert.deepEqual(runtime.frame(.15).outputs,{});
+  poses.end.t.y=6;runtime.scope.v.requested=1;
+  assert.notDeepEqual(runtime.frame(.2).outputs,outputs);
   assert.ok(result.warnings.some(w=>/不可达/.test(w)));
   const report=files.find(f=>f.path.endsWith('curve_chain_diagnostics.json'))!.json;
   assert.ok(report.suppliedPreview[0].unreachable);

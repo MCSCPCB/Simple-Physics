@@ -13,6 +13,7 @@ import {physicsStore,PhysicsStore} from '../src/state/store';
 import {defaultPhysicsPreviewHook,getPhysicsPreviewHook,setPhysicsPreviewHook} from '../src/hooks/preview';
 import {editPointWeights,runAuthoringTool} from '../src/ui/authoring-tools';
 import {createPhysicsInspectorPanel} from '../src/ui/physics-panel';
+import {createPhysicsWorldPanel} from '../src/ui/world-panel';
 import {createVirtualObjectsPanel} from '../src/ui/virtual-objects-panel';
 import {openBakeDialog,writeToCurrentAnimation,showBakeWarnings} from '../src/ui/bake-actions';
 import {PHYSICS_MODE_ID} from '../src/constants';
@@ -602,6 +603,60 @@ function seekFixture(){
   return {...f,preview,root,uiTimes,sampleTimes,draws,get steps(){return steps;},
     cleanup(){physicsStore.state.preview.syncWithAnimation=sync;delete (globalThis as any).THREE;f.cleanup();}};
 }
+
+test('world panel keeps unfinished fx numbers across frames and never persists temporary edits',()=>{
+  const previousPanel=(globalThis as any).Panel,hook=getPhysicsPreviewHook();
+  let component:any,live=1;
+  (globalThis as any).Panel=class {constructor(_id:string,options:any){component=options.component;}};
+  try{
+    createPhysicsWorldPanel({onOpenModel(){},onOpenExportDialog(){}});
+    const ui=new PhysicsStore().state,vm={...component.data(),...component.methods,ui};
+    ui.document.world.previewInputs=[{key:'v.wind',value:2}];
+    setPhysicsPreviewHook({...defaultPhysicsPreviewHook,getInput:()=>live,setInput:(_,value)=>{live=value;return true;}});
+    ui.preview.playback='playing';
+    assert.equal(vm.inputValue('v.wind'),1);
+    vm.inputDraft={key:'v.wind',text:'-0.'};
+    ui.preview.frame++;
+    assert.equal(vm.inputValue('v.wind'),'-0.');
+    assert.equal(live,1);
+    ui.preview.playback='paused';
+    vm.setInput('v.wind',{valueAsNumber:-.25});
+    assert.equal(vm.inputValue('v.wind'),-.25);
+    setPhysicsPreviewHook(defaultPhysicsPreviewHook);
+    vm.setInput('v.wind',{valueAsNumber:7});
+    ui.preview.playback='stopped';
+    assert.equal(vm.inputValue('v.wind'),2);
+    assert.deepEqual(ui.document.world.previewInputs,[{key:'v.wind',value:2}]);
+  }finally{
+    setPhysicsPreviewHook(hook);
+    if(previousPanel===undefined)delete (globalThis as any).Panel;else (globalThis as any).Panel=previousPanel;
+  }
+});
+
+test('live fx edits survive checkpoint seeks, branch on edit and leave project defaults untouched',async({mock})=>{
+  mock.method(performance,'now',()=>0);
+  mock.method(physicsStore,'cancelPendingSeek',()=>{});
+  const f=seekFixture(),doc=createDefaultProjectDocument();
+  doc.world.previewInputs=[{key:'v.wind',value:2}];
+  const {simulation}=f.preview.state;
+  f.preview.state.scene={document:doc};
+  simulation.inputs=new Map([['v.wind',2]]);
+  try{
+    await f.preview.onSeek(.2);
+    assert.equal(f.preview.setInput('v.wind',5),true);
+    await f.preview.onSeek(.5);
+    assert.equal(f.preview.getInput('v.wind'),5);
+    await f.preview.onSeek(.1);
+    assert.equal(f.preview.getInput('v.wind'),2);
+    await f.preview.onSeek(.5);
+    assert.equal(f.preview.getInput('v.wind'),5);
+    await f.preview.onSeek(.1);
+    f.preview.setInput('v.wind',8);
+    await f.preview.onSeek(.5);
+    assert.equal(f.preview.getInput('v.wind'),8);
+    assert.equal(doc.world.previewInputs[0].value,2);
+  }finally{f.cleanup();}
+});
 
 test('seeking forward and backward publishes only the target and caches dense checkpoints plus the exact target',async({mock})=>{
   mock.method(performance,'now',()=>0);

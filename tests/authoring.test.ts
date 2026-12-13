@@ -238,12 +238,18 @@ test('baked curves respect sample error, rotation continuity, and avoid a runtim
 test('new references and parameter curves round-trip and remap with configuration bindings',()=>{
   const f=fixture();
   f.g.interactions.excludeGroups=['parent'];
+  f.g.fx.damping='v.drag';
+  f.document.world.previewInputs=[{key:'v.drag',value:2}];
+  f.document.world.motion.captureSeconds=.2;
   const pin=createPinZoneObject('pin','pin','parent');f.document.virtualObjects=[pin];f.g.softBody.pinZoneIds=['pin'];
   f.document.tracks=[{target:'body',property:'goal',enabled:true,loop:false,keyframes:[{time:0,value:0},{time:1,value:1}]}];
   f.document.bindings=Object.fromEntries(f.bindings.map(b=>[b.uuid,{name:b.name,path:b.path}]));
   const normalized=normalizeDocument(JSON.parse(JSON.stringify(f.document)));
   const remapped=remapDocument(normalized,f.bindings.map(b=>({...b,uuid:'new_'+b.uuid})));
   assert.deepEqual(remapped.groups.new_body.interactions.excludeGroups,['new_parent']);
+  assert.equal(remapped.groups.new_body.fx.damping,'v.drag');
+  assert.deepEqual(remapped.world.previewInputs,[{key:'v.drag',value:2}]);
+  assert.equal(remapped.world.motion.captureSeconds,.2);
   assert.equal(remapped.tracks[0].target,'new_body');
   assert.equal((remapped.virtualObjects[0] as any).followGroupUuid,'new_parent');
   normalized.tracks[0].keyframes[1].time=0;

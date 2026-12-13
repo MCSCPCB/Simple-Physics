@@ -213,6 +213,8 @@ export const CURVE_CHAIN_PRESETS:PresetOption<CurveChainConfig>[] = [
 export function createDefaultGroupPhysics(groupUuid: string): GroupPhysicsData {
   return {
     groupUuid,
+    fx: {gravity:'',damping:'',pin:'',goal:'',active:'',animated:'',impulse:'',vx:'',vy:'',vz:''},
+    impulse: [0,0,0],
     curveChain: createDefaultCurveChainConfig(),
     rigidBody: createDefaultRigidBodyConfig(),
     cloth: createDefaultClothConfig(),
@@ -227,6 +229,9 @@ export function createDefaultGroupPhysics(groupUuid: string): GroupPhysicsData {
 
 export function createDefaultPhysicsWorld(): PhysicsWorldConfig {
   return {
+    fx: {gravity:''},
+    motion: {inherit:true,multiplier:1,maxSpeed:24,captureSeconds:0},
+    previewInputs: [],
     useGravity: true,
     gravity: [0, -9.81, 0],
     virtualGround: {
@@ -287,6 +292,8 @@ export function createForceFieldObject(
     id,
     name,
     kind: 'force_field',
+    fx: {field_strength:'',quadraticDrag:'',flow:'',weight:''},
+    side: 'both',
     enabled: true,
     visible: true,
     parentGroupUuid: '',

@@ -13,7 +13,8 @@ import { expressionCompactor } from './expression-compact';
 import { compileRigidScene } from './rigid';
 import { selfCollisionProgram } from './self-collision';
 import { pointCollisionProgram, surfaceCollisionProgram, attachedSurfaceProgram } from './surface-collision';
-import { parameter, parameterProgram, hasParameter } from './parameters';
+import { parameter, parameterProgram, hasParameter, impulseProgram, worldGravity } from './parameters';
+import { fxPlan, previewFx } from './fx';
 import type { SimulationSnapshot } from './history';
 
 const xyz = axes as string[];
@@ -97,10 +98,12 @@ function frame(bone:string, index:number, scene:DeformableScene, nativeOnly=fals
 }
 const worldPoint=(index:number,point:number[],k:number)=>`v.dft${index}${xyz[k]}+(${point.map((q,j)=>`${n(q)}*v.dfr${index}${k}${j}`).join('+')})*v.dfs${index}`;
 
-export function deformableProgram(scene:DeformableScene) {
+export function deformableProgram(scene:DeformableScene,handoff=false) {
   const {points,links,tets,tiles,owners,document}=scene;
   const weights=(owner:number)=>owners[owner].config.cloth.enabled?owners[owner].config.cloth.fieldWeights:owners[owner].config.softBody.fieldWeights;
   const fields=activeFields(document).filter(field=>owners.some((owner,i)=>effectiveField(field,document,weights(i),owner.config.interactions)));
+  const plan=fields.some(f=>f.fx.weight)?fxPlan(document):undefined;
+  const inherit=handoff&&document.world.motion.inherit;
   const groupNames=new Map(scene.bindings.map(b=>[b.uuid,b.name]));
   const fieldBones=fields.map(field=>field.parentGroupUuid?groupNames.get(field.parentGroupUuid):undefined);
   const bones=[...new Set([...points.map(p=>p.bone),...owners.map(o=>o.bone),...scene.colliders.map(c=>c.bone),...fieldBones.filter((b):b is string=>!!b)])];
@@ -165,18 +168,23 @@ export function deformableProgram(scene:DeformableScene) {
   const fieldAcceleration=(point:Point,i:number)=>{
     const owner=owners[point.owner];
     const applicable=fields.filter(field=>effectiveField(field,document,weights(point.owner),owner.config.interactions));
-    if(applicable.length&&applicable.every(field=>!spatialField(field)&&!(field.fieldType==='drag'&&field.quadraticDrag))){
+    if(applicable.length&&applicable.every(field=>!spatialField(field,plan)&&!(field.fieldType==='drag'&&(field.quadraticDrag||field.fx.quadraticDrag)))){
       const key=`${point.owner}:${point.mass}`;
       if(!uniformForces.has(key)){
         const force=sampleFields(fields,'v.dfield',['0','0','0'],point.mass,weights(point.owner),'q.life_time',
-          `v.duniform${uniformForces.size}`,'1',['0','0','0'],owner.config.interactions,document);
+          `v.duniform${uniformForces.size}`,'1',['0','0','0'],owner.config.interactions,document,plan);
         constants.push(force.nodes);uniformForces.set(key,{...force,nodes:[]});
       }
       return uniformForces.get(key)!;
     }
     return sampleFields(fields,'v.dfield',xyz.map(a=>p(i,a)),point.mass,weights(point.owner),'q.life_time','t.field','1',
-      xyz.map(a=>`${velocity(i,a)}/v.dunits`),owner.config.interactions,document);
+      xyz.map(a=>`${velocity(i,a)}/v.dunits`),owner.config.interactions,document,plan);
   };
+  const kick=(delta:string[],owner?:number)=>[
+    A('v.dsleep',0),A('v.dquiet',0),
+    points.map((point,i)=>fixed(point)||owner!==undefined&&point.owner!==owner?[]:
+      If(`!(${hardPin(point)})`,xyz.map((a,k)=>A(velocity(i,a),`${velocity(i,a)}+(${delta[k]})*v.dunits`))))
+  ];
   const capture=[
     parameterProgram(document),
     // Bounded frame counter remains exactly representable in float32.
@@ -220,10 +228,18 @@ export function deformableProgram(scene:DeformableScene) {
           A(`v.dce${i}${a}`,[0,1,2].map(l=>`math.abs(v.dcr${i}${k}${l})`).join('+'))
         ])];
     }),
+    owners.some(o=>o.config.impulse.some(Boolean)||o.config.fx.vx||o.config.fx.vy||o.config.fx.vz)
+      ?A('t.dfirst','!v.dready'):[],
     If('v.dreset',[
-      points.map((point,i)=>point.passive?[]:xyz.map(a=>[A(p(i,a),anchor(i,a)),A(`v.dq${i}${a}`,anchor(i,a)),A(oldAnchor(i,a),anchor(i,a)),A(velocity(i,a),0)])),
+      // Free particles start with the actor's velocity in model units/s.
+      // A later scale change or teleport must never replay the launch speed.
+      inherit?xyz.map(a=>A(`t.seed${a}`,`v.dready?0:(v.handoff_v${a}??0)*v.dunits`)):[],
+      points.map((point,i)=>point.passive?[]:xyz.map(a=>[A(p(i,a),anchor(i,a)),A(`v.dq${i}${a}`,anchor(i,a)),A(oldAnchor(i,a),anchor(i,a)),
+        A(velocity(i,a),inherit&&invMass[i]?(typeof invMass[i]==='string'?`(${hardPin(point)})?0:t.seed${a}`:`t.seed${a}`):0)])),
       A('v.dacc',0),A('v.dquiet',0),A('v.dsleep',0),A('v.dready',1)
     ]),
+    inherit&&document.world.motion.captureSeconds?If('!v.dreset&&v.handoff_late',kick(xyz.map(a=>`v.handoff_v${a}`))):[],
+    owners.map((o,i)=>impulseProgram(o.config,'t.dfirst',delta=>kick(delta,i))),
     ownerOrder.map(i=>attachedAnchors(i,true)),
     xyz.map(a=>A(`v.dcarry${a}`,translationAnchor<0?0:
       `v.dsleep&&(${translationControl})?${anchor(translationAnchor,a)}-${oldAnchor(translationAnchor,a)}:0`)),
@@ -246,7 +262,7 @@ export function deformableProgram(scene:DeformableScene) {
     fields.map((field,i)=>[
       field.fieldType==='turbulence'||field.fieldType==='wind'&&field.noiseAmount
         ?If('v.dsleep&&q.life_time!=v.dfieldtime',A('v.dchanged',1)):[],
-      [...xyz.map(a=>'a'+a),...(spatialField(field)?xyz.map(a=>'p'+a):[])].map(key=>[
+      [...xyz.map(a=>'a'+a),...(spatialField(field,plan)?xyz.map(a=>'p'+a):[])].map(key=>[
         If(`v.dsleep&&math.abs(v.dfield${i}${key}-v.dlastfield${i}${key}${key[0]==='p'?`-v.dcarry${key[1]}`:''})>0.0000001`,A('v.dchanged',1)),
         A(`v.dlastfield${i}${key}`,`v.dfield${i}${key}`)
       ])
@@ -281,7 +297,7 @@ export function deformableProgram(scene:DeformableScene) {
         ])))
     ],[xyz.map(a=>A(`v.dcarry${a}`,0)),A('v.dwatchvalid',0),A('v.dcachevalid',0)]),
     A('v.drenderdirty','!v.dsleep||!v.dcachevalid||v.dcy!=v.drendercy||v.dsy!=v.drendersy'),
-    A('v.dacc',`math.min(v.dacc+math.clamp(q.delta_time,0,0.1)*${n(document.world.timeScale)},${n(dt*6)})`),
+    A('v.dacc',`${handoff?'v.dreset?0:':''}math.min(v.dacc+math.clamp(q.delta_time,0,0.1)*${n(document.world.timeScale)},${n(dt*6)})`),
     A('v.dsteps',`math.min(6,math.floor((v.dacc+0.00000001)/${n(dt)}))`),
     A('v.dacc',`v.dacc-v.dsteps*${n(dt)}`),A('v.dstep',0),
     owners.map((o,i)=>A(`v.dh${i}`,`${dt*(o.config.softBody.enabled?o.config.softBody.speed:1)}*(${control(i,'active')}>=0.5)`)),
@@ -293,6 +309,10 @@ export function deformableProgram(scene:DeformableScene) {
     if(point.passive)return [];
     const owner=owners[point.owner],cloth=owner.config.cloth.enabled,c=owner.config.cloth,s=owner.config.softBody;
     const h=`v.dh${point.owner}`, gravity=document.world.useGravity?document.world.gravity:[0,0,0],weight=(cloth?c.fieldWeights:s.fieldWeights).gravity;
+    const acceleration=gravity.map(g=>{
+      if(!g||!owner.config.fx.gravity&&!document.world.fx.gravity)return n(g*weight);
+      return shared(`${n(g)}*${parameter(document,owner.config.groupUuid,'gravity',weight)}${document.world.fx.gravity?'*'+worldGravity:''}`);
+    });
     const drag=`${n((cloth?c.airDamping:s.aeroFactor)*point.damping)}*${control(point.owner,'damping')}`;
     const force=fieldAcceleration(point,i);
     const dragTotal=`(${drag})+${fields.length?force.drag:'0'}`;
@@ -313,7 +333,7 @@ export function deformableProgram(scene:DeformableScene) {
         uniform?[]:[A('t.drag',dragTotal),A('t.decay',`math.exp(-t.drag*${h})`),
           A('t.force_dt',`t.drag>0.000001?(1-t.decay)/t.drag:${h}`)],
         xyz.map((a,k)=>[
-        A(velocity(i,a),`${velocity(i,a)}*${decay}+(${n(gravity[k]*weight)}+${fields.length?force.acceleration[k]:'0'})*v.dunits*${forceDt}`),
+        A(velocity(i,a),`${velocity(i,a)}*${decay}+(${acceleration[k]}+${fields.length?force.acceleration[k]:'0'})*v.dunits*${forceDt}`),
         A(p(i,a),`${p(i,a)}+${velocity(i,a)}*${h}`)
       ])]))
     ];
@@ -544,9 +564,9 @@ function fitTile(tile:Tile,i:number,changed='1') {
   ];
 }
 
-export function compileDeformableScene(scene:DeformableScene,id:string,reservedNames:string[]=[],variablePrefix='') {
-  const raw=deformableProgram(scene);
-  const rigid=scene.rigid?compileRigidScene(scene.rigid,id+'_rigid',reservedNames):undefined;
+export function compileDeformableScene(scene:DeformableScene,id:string,reservedNames:string[]=[],variablePrefix='',handoff=false) {
+  const raw=deformableProgram(scene,handoff);
+  const rigid=scene.rigid?compileRigidScene(scene.rigid,id+'_rigid',reservedNames,'',handoff):undefined;
   const initial=[...(rigid?.initialize??[]),...raw.initialize];
   const namespace=minifier({frequencyText:emit([initial,rigid?.frameChunks??[],raw.frameChunks]),reservedNames,variablePrefix});
   const compact=expressionCompactor();
@@ -636,9 +656,10 @@ export function simulateDeformableScene(scene:DeformableScene,poses:Record<strin
     return result;
   });
   compile.prepare(scope);
-  const step=(dt:number)=>{q.delta_time=dt;q.life_time+=dt;for(const run of steps){compile.resetTemps(scope);run(scope);}};
+  const fx=previewFx(scene.document,scope);
+  const step=(dt:number)=>{q.delta_time=dt;q.life_time+=dt;fx.update();for(const run of steps){compile.resetTemps(scope);run(scope);}};
   initialize(scope);step(0);if(scene.rigid)step(0);
-  return {scope,step,
+  return {scope,step,inputs:fx.inputs,
     snapshot:(compact=false):SimulationSnapshot=>compact
       ?{variables:{},slots:compile.checkpoint(scope),time:q.life_time,seed}
       :{variables:structuredClone({...scope.v}),time:q.life_time,seed},

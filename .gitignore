@@ -14,3 +14,4 @@ tests/*
 !tests/reference-specialties.md
 !tests/performance-fixtures.ts
 !tests/performance-metrics.ts
+!tests/fragment-runtime.ts
