@@ -2425,7 +2425,7 @@ THE SOFTWARE.
   // src/constants.ts
   var PLUGIN_ID = "simple_physics";
   var PLUGIN_NAME = "简易物理";
-  var PLUGIN_VERSION = "0.4.0";
+  var PLUGIN_VERSION = "0.1.0";
   var PHYSICS_MODE_ID = "simple_physics_mode";
   var PHYSICS_SCHEMA_VERSION = 1;
   var SUPPORTED_FORMAT_IDS = ["bedrock"];
@@ -3146,7 +3146,6 @@ THE SOFTWARE.
     "ragdoll.section_pack": "Resource Pack",
     "ragdoll.link_linked": "Exported into %0",
     "ragdoll.link_unloaded": "Import the resource pack of this entity before exporting",
-    "ragdoll.link_standalone": "This model is not linked to an entity in a resource pack yet. Only the physics configuration can be exported.",
     "ragdoll.link_entity": "Link Entity...",
     "ragdoll.link_title": "Link Resource Pack Entity",
     "ragdoll.link_tip": "The physics configuration moves to the chosen entity. Export keeps its animations, materials and textures; an edited model is written back to the pack.",
@@ -3207,8 +3206,6 @@ THE SOFTWARE.
     "ragdoll.twist": "Twist (°)",
     "ragdoll.twist_tip": "Largest twist around the joint Y axis, shown as the red fan",
     "ragdoll.drop_missing": "Remove rigid bodies whose bones no longer exist: %0",
-    "ragdoll.import_config": "Import Physics Configuration...",
-    "ragdoll.export_config": "Export Physics Configuration...",
     "ragdoll.edit_label": "Edit ragdoll",
     "ragdoll.replace_pack": "Import another resource pack? Open projects stay open; exports use the new pack.",
     "ragdoll.browser_title": "Ragdoll Entities",
@@ -3936,55 +3933,6 @@ THE SOFTWARE.
     }
     return result;
   }
-  function remapDocument(document2, bones) {
-    const result = clone(document2);
-    const map = /* @__PURE__ */ new Map();
-    for (const id of Object.keys(result.groups)) {
-      if (bones.some((b) => b.uuid === id)) {
-        map.set(id, id);
-        continue;
-      }
-      const binding = result.bindings?.[id];
-      if (!binding) fail2(id, "找不到原组，也没有可用于重新绑定的骨骼名称");
-      let candidates = bones.filter((b) => b.path === binding.path);
-      if (candidates.length !== 1) candidates = bones.filter((b) => b.name === binding.name);
-      if (candidates.length !== 1) fail2(binding.name, "无法唯一匹配骨骼");
-      if ([...map.values()].includes(candidates[0].uuid)) fail2(binding.name, "多个配置指向同一骨骼");
-      map.set(id, candidates[0].uuid);
-    }
-    for (const [id, binding] of Object.entries(result.bindings ?? {})) {
-      if (map.has(id)) continue;
-      const exact = bones.filter((b) => b.uuid === id || b.path === binding.path);
-      if (exact.length === 1) map.set(id, exact[0].uuid);
-      else {
-        const byName = bones.filter((b) => b.name === binding.name);
-        if (byName.length === 1) map.set(id, byName[0].uuid);
-      }
-    }
-    const ref = (id) => !id ? "" : map.get(id) ?? (bones.some((b) => b.uuid === id) ? id : fail2(id, "引用的骨骼不存在"));
-    result.groups = Object.fromEntries(Object.entries(result.groups).map(([id, g]) => {
-      g.groupUuid = ref(id);
-      g.cloth.edgePins.targetGroupUuid = ref(g.cloth.edgePins.targetGroupUuid);
-      g.curveChain.segmentGroupUuids = g.curveChain.segmentGroupUuids.map(ref);
-      g.curveChain.startEndpoint.parentGroupUuid = ref(g.curveChain.startEndpoint.parentGroupUuid);
-      g.curveChain.endEndpoint.parentGroupUuid = ref(g.curveChain.endEndpoint.parentGroupUuid);
-      g.interactions.excludeGroups = g.interactions.excludeGroups.map(ref);
-      return [g.groupUuid, g];
-    }));
-    result.tracks.forEach((t2) => {
-      if (t2.property !== "field_strength") t2.target = ref(t2.target);
-    });
-    for (const v of result.virtualObjects) {
-      v.parentGroupUuid = ref(v.parentGroupUuid);
-      if (v.kind === "constraint") {
-        v.objectAUuid = ref(v.objectAUuid);
-        v.objectBUuid = ref(v.objectBUuid);
-      }
-      if (v.kind === "pin_zone") v.followGroupUuid = ref(v.followGroupUuid);
-    }
-    result.bindings = Object.fromEntries(bones.map((b) => [b.uuid, { name: b.name, path: b.path }]));
-    return result;
-  }
   function validateCurveChain(c, id) {
     choice(c.mode, ["chain", "segments"], id);
     choice(c.quality, ["low", "medium", "high"], id);
@@ -4051,23 +3999,6 @@ THE SOFTWARE.
     },
     onLoadWithBbmodel(ctx) {
       return ctx.bbmodel?.simple_physics ? normalizeDocument(ctx.bbmodel.simple_physics) : null;
-    },
-    async onExportStandaloneConfig(document2, suggestedName) {
-      const content = JSON.stringify(normalizeDocument(document2), null, 2);
-      Blockbench.export(
-        { type: "物理配置", extensions: ["json"], name: suggestedName.replace(/\.json$/, ""), content, savetype: "text" },
-        () => Blockbench.showQuickMessage(`已导出：${suggestedName}`)
-      );
-      return { success: true };
-    },
-    async onImportStandaloneConfig(file) {
-      const content = typeof file.content === "string" ? file.content : await file.browser_file?.text();
-      if (!content) throw new Error("配置文件为空或无法读取。");
-      return {
-        success: true,
-        message: `已导入：${file.name}`,
-        document: normalizeDocument(JSON.parse(content.replace(/^\uFEFF/, "")))
-      };
     }
   };
   var activeConfigStorageHook = defaultConfigStorageHook;
@@ -15858,73 +15789,6 @@ THE SOFTWARE.
     }
   };
 
-  // src/ui/config-actions.ts
-  async function triggerExportStandaloneConfig() {
-    const baseName = typeof Project !== "undefined" && Project && (Project.name || Project.model_identifier) ? (Project.name || Project.model_identifier).replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]+/g, "_") : "physics_config";
-    const suggestedName = `${baseName}.bbphys.json`;
-    try {
-      const res = await getConfigStorageHook().onExportStandaloneConfig(
-        physicsStore.getDocumentSnapshot(),
-        suggestedName
-      );
-      if (res.success) {
-        if (res.message) Blockbench.showQuickMessage(res.message, 2600);
-      } else {
-        Blockbench.showMessageBox({
-          title: "错误",
-          message: res.message || "导出失败。",
-          icon: "error"
-        });
-      }
-    } catch (err) {
-      Blockbench.showMessageBox({
-        title: "错误",
-        message: err instanceof Error ? err.message : String(err),
-        icon: "error"
-      });
-    }
-  }
-  function triggerImportStandaloneConfig() {
-    const projectKey = physicsStore.getCurrentProjectKey();
-    const bindings = physicsStore.getBoneBindings();
-    Blockbench.import(
-      {
-        resource_id: "simple_physics_config",
-        type: "物理配置",
-        extensions: ["json", "bbphys"],
-        readtype: "text",
-        multiple: false,
-        title: "导入物理配置"
-      },
-      (files) => {
-        const file = files?.[0];
-        if (!file) return;
-        void getConfigStorageHook().onImportStandaloneConfig(file).then((res) => {
-          if (!res.success) {
-            Blockbench.showMessageBox({
-              title: "错误",
-              message: res.message || "导入失败。",
-              icon: "error"
-            });
-            return;
-          }
-          if (res.document) {
-            if (!physicsStore.hasProject(projectKey)) throw new Error("原项目已关闭，无法完成导入。");
-            if (physicsStore.getCurrentProjectKey() !== projectKey) throw new Error("当前项目已切换，请切回原项目后重新导入。");
-            physicsStore.restoreDocument(remapDocument(normalizeDocument(res.document), bindings), projectKey, true);
-          }
-          Blockbench.showQuickMessage(res.message || `已导入：${file.name}`, 2600);
-        }).catch((err) => {
-          Blockbench.showMessageBox({
-            title: "错误",
-            message: err instanceof Error ? err.message : String(err),
-            icon: "error"
-          });
-        });
-      }
-    );
-  }
-
   // src/ui/package-dialogs.ts
   function openNativeModel() {
     BarItems.open_model.trigger();
@@ -19768,7 +19632,6 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
 
   // src/index.ts
   var disposables = [];
-  var addedFileMenuActionIds = [];
   var cleanupCallbacks = [];
   var previewRuntime;
   var packageRuntime;
@@ -20084,38 +19947,8 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
         }
       })
     );
-    const actionImportConfig = track(
-      new Action("simple_physics_import_config", {
-        name: "导入物理配置...",
-        icon: "file_upload",
-        category: "file",
-        plugin: PLUGIN_ID,
-        condition: supportedCondition,
-        click() {
-          triggerImportStandaloneConfig();
-        }
-      })
-    );
-    const actionExportConfig = track(
-      new Action("simple_physics_export_config", {
-        name: "导出物理配置...",
-        icon: "hub",
-        category: "file",
-        plugin: PLUGIN_ID,
-        condition: supportedCondition,
-        click() {
-          void triggerExportStandaloneConfig();
-        }
-      })
-    );
-    MenuBar.addAction(actionImportConfig, "file.import");
     MenuBar.addAction(actionExportPackage, "file.export");
-    MenuBar.addAction(actionExportConfig, "file.export");
-    addedFileMenuActionIds.push(
-      "file.import.simple_physics_import_config",
-      "file.export.simple_physics_export_package",
-      "file.export.simple_physics_export_config"
-    );
+    cleanupCallbacks.push(() => MenuBar.removeAction("file.export.simple_physics_export_package"));
     const actionResetSim = track(
       new Action("simple_physics_reset_sim", {
         name: "重置模拟",
@@ -20410,8 +20243,7 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
             ]
           },
           "_",
-          actionExportPackage,
-          actionExportConfig
+          actionExportPackage
         ],
         {
           name: "物理",
@@ -20523,15 +20355,6 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
     physicsStore.dispose();
     previewRuntime?.dispose();
     clearSceneCache();
-    while (addedFileMenuActionIds.length > 0) {
-      const path = addedFileMenuActionIds.pop();
-      if (path && typeof MenuBar !== "undefined") {
-        try {
-          MenuBar.removeAction(path);
-        } catch {
-        }
-      }
-    }
     while (cleanupCallbacks.length > 0) {
       const fn = cleanupCallbacks.pop();
       try {

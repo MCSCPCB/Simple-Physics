@@ -551,7 +551,7 @@ export interface ExportPhysicsOptions {
 }
 
 // ============================================================================
-// 完整项目物理配置快照（随 .bbmodel 附带保存与独立配置文件的统一结构）
+// 随 .bbmodel 保存的项目物理配置快照
 // ============================================================================
 
 export interface PhysicsProjectDocument {
@@ -562,7 +562,7 @@ export interface PhysicsProjectDocument {
   /** 独立虚拟对象列表 */
   virtualObjects: VirtualPhysicsObject[];
   tracks: ParameterTrack[];
-  /** Portable binding metadata for importing a config into a reloaded geometry. */
+  /** 按分组 UUID 记录骨骼名称和层级路径。 */
   bindings?: Record<string, { name: string; path: string }>;
 }
 

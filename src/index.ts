@@ -13,7 +13,6 @@ import { PackageRuntime } from './io/package-runtime';
 import { clearSceneCache } from './runtime/blockbench';
 import { physicsStore } from './state/store';
 import type { GroupPhysicsData } from './types/physics';
-import { triggerExportStandaloneConfig, triggerImportStandaloneConfig } from './ui/config-actions';
 import { openNativeModel, openPhysicsExportDialog } from './ui/package-dialogs';
 import { createPhysicsInspectorPanel } from './ui/physics-panel';
 import { closePhysicsPreviewDialog, openPhysicsPreviewDialog } from './ui/preview-dialog';
@@ -26,9 +25,8 @@ import { createVirtualObjectsPanel } from './ui/virtual-objects-panel';
 import { createPhysicsWorldPanel } from './ui/world-panel';
 
 const disposables: Array<{ delete(): void }> = [];
-const addedFileMenuActionIds: string[] = [];
 
-// 记录修改原生面板 condition/mode_positions 时的恢复函数，确保卸载时完整还原
+// 卸载时还原原生面板、菜单和事件绑定
 const cleanupCallbacks: Array<() => void> = [];
 let previewRuntime: PhysicsPreview | undefined;
 let packageRuntime: PackageRuntime | undefined;
@@ -280,7 +278,7 @@ function registerPluginRuntime(): void {
   );
   track(createPhysicsInspectorPanel());
 
-  // 5. 注册动作（遵循 Blockbench 官方中文动词规范：打开/导入/导出/添加...）
+  // 5. 注册动作
   const supportedCondition = {
     method: () => isSupportedProject()
   };
@@ -374,41 +372,8 @@ function registerPluginRuntime(): void {
     })
   );
 
-  const actionImportConfig = track(
-    new Action('simple_physics_import_config', {
-      name: '导入物理配置...',
-      icon: 'file_upload',
-      category: 'file',
-      plugin: PLUGIN_ID,
-      condition: supportedCondition,
-      click() {
-        triggerImportStandaloneConfig();
-      }
-    })
-  );
-
-  const actionExportConfig = track(
-    new Action('simple_physics_export_config', {
-      name: '导出物理配置...',
-      icon: 'hub',
-      category: 'file',
-      plugin: PLUGIN_ID,
-      condition: supportedCondition,
-      click() {
-        void triggerExportStandaloneConfig();
-      }
-    })
-  );
-
-  // 将导入/导出收纳进 Blockbench 原生「文件 -> 导入」「文件 -> 导出」子菜单，符合原生交互习惯
-  MenuBar.addAction(actionImportConfig, 'file.import');
   MenuBar.addAction(actionExportPackage, 'file.export');
-  MenuBar.addAction(actionExportConfig, 'file.export');
-  addedFileMenuActionIds.push(
-    'file.import.simple_physics_import_config',
-    'file.export.simple_physics_export_package',
-    'file.export.simple_physics_export_config'
-  );
+  cleanupCallbacks.push(() => MenuBar.removeAction('file.export.simple_physics_export_package'));
 
   // 仅在进入「物理模式」时才在顶栏显示上下文「物理」菜单（与「动画」菜单只在动画模式显示的规范完全一致）
   const actionResetSim = track(
@@ -679,8 +644,7 @@ function registerPluginRuntime(): void {
           ]
         },
         '_',
-        actionExportPackage,
-        actionExportConfig
+        actionExportPackage
       ],
       {
         name: '物理',
@@ -805,17 +769,6 @@ function disposePluginRuntime(): void {
   physicsStore.dispose();
   previewRuntime?.dispose();
   clearSceneCache();
-
-  while (addedFileMenuActionIds.length > 0) {
-    const path = addedFileMenuActionIds.pop();
-    if (path && typeof MenuBar !== 'undefined') {
-      try {
-        MenuBar.removeAction(path);
-      } catch {
-        // 忽略已移除项
-      }
-    }
-  }
 
   while (cleanupCallbacks.length > 0) {
     const fn = cleanupCallbacks.pop();
