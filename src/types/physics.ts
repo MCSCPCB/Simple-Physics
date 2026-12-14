@@ -49,6 +49,8 @@ export interface CurveChainReference {
 export interface CurveChainConfig {
   enabled: boolean;
   mode: 'chain' | 'segments';
+  lengthMode: 'fixed' | 'adaptive';
+  extensionDistance: number;
   segmentGroupUuids: string[];
   driveGroup: string;
   startEndpoint: CurveChainEndpoint;

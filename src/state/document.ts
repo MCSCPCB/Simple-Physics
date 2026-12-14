@@ -292,6 +292,8 @@ export function remapDocument(document: PhysicsProjectDocument, bones: BoneBindi
 
 function validateCurveChain(c:import('../types/physics').CurveChainConfig,id:string):void {
   choice(c.mode,['chain','segments'],id);
+  choice(c.lengthMode,['fixed','adaptive'],id);
+  bounds(c.extensionDistance,id,0,1e6);
   choice(c.quality,['low','medium','high'],id);
   choice(c.calibrationMode,['joint','explicit'],id);
   bounds(c.shapeRetention,id,0,1);bounds(c.minStretch,id,.01,10);bounds(c.maxStretch,id,.01,10);

@@ -53,10 +53,12 @@ function confirmFragments(stats:FragmentStats):Promise<boolean>{
     ...(s.particles?[`柔体：${s.particles} 粒子 · ${s.tiles} 面片 · 最多 ${s.flexibleIterations} 轮/子步`,
       `柔体与碰撞体候选 ${s.flexiblePairs} 对/轮`]:[]),
     ...(s.rigidIterations?[`刚体：${s.rigidPairs} 对形状候选 · ${s.rigidIterations} 轮/子步`]:[]),
-    'ZIP 仅含合并用片段。将 animate 按原顺序追加到驱动动画后。默认常开；按需修改 pre_animation 中 v.sp_enabled=1 的右侧，不要给整组调用套条件。'
+    'ZIP 包含完整模型和资源包片段，接入说明见 README.md',
+    ...s.warnings.slice(0,8),
+    ...(s.warnings.length>8?[`另有 ${s.warnings.length-8} 项警告`]:[])
   ];
   return new Promise(resolve=>Blockbench.showMessageBox({
-    title:'导出预检 · 资源包片段',icon:'analytics',message:lines.join('\n\n'),
+    title:'导出预检',icon:s.warnings.length?'warning':'analytics',message:lines.join('\n\n'),
     buttons:['保存 ZIP','取消'],confirm:0,cancel:1
   },button=>resolve(button===0)));
 }
@@ -70,26 +72,26 @@ function showWarnings(items:string[]){
 
 export function openPhysicsExportDialog(): void {
   const project = physicsStore.getCurrentProjectKey(), stats = physicsStore.getStats();
-  const deformable = stats.cloths > 0 || stats.softBodies > 0;
+  const needsRenderer = stats.cloths > 0 || stats.softBodies > 0 || stats.curveChains > 0;
   const error = (e: unknown) => Blockbench.showMessageBox({
     title: '导出物理资源包', message: e instanceof Error ? e.message : String(e), icon: 'error'
   });
   new Dialog({
     id: 'simple_physics_export_dialog', title: '导出物理资源包', icon: 'archive', width: 560,
-    buttons: ['预检片段', '取消'], confirmIndex: 0, cancelIndex: 1,
+    buttons: ['导出预检', '取消'], confirmIndex: 0, cancelIndex: 1,
     form: {
-      ...exportTargetFields(deformable||stats.curveChains>0),
+      ...exportTargetFields(needsRenderer),
       file_name: { label: 'ZIP 文件名', type: 'text', value: defaultPhysicsFileName() }
     },
     onConfirm(result: Record<string, any>) {
       try {
         if (physicsStore.getCurrentProjectKey() !== project) throw new Error('项目已切换，请重新打开导出窗口。');
         const options = exportOptions(result, String(result.file_name ?? ''));
-        validateExportOptions(options, deformable);
+        validateExportOptions(options, needsRenderer);
         const document=physicsStore.getDocumentSnapshot();
         // Let the form close before presenting a native confirmation dialog.
         void getPackageIOHook().exportPhysicsArchive({
-          options, document, confirm:async stats=>{await Promise.resolve();return confirmFragments(stats);},onSaved:showWarnings
+          options, document, confirm:async stats=>{await Promise.resolve();return confirmFragments(stats);}
         }).then(res => {
           if(res.cancelled||res.awaitingSave)return;
           if (!res.success) error(res.message || '导出失败。');

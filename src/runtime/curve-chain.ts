@@ -67,6 +67,31 @@ export function curveChainFeature(start:CurveChainFrame,end:CurveChainFrame,scal
 }
 const referenceScale=(c:CurveChainConfig)=>Math.max(1e-6,c.references[0].points.slice(1).reduce((s,p,i)=>
   s+Math.hypot(...sub(p,c.references[0].points[i])),0));
+const duplicateFeatures=(features:number[][])=>features.length===2&&
+  features[0].reduce((s,v,i)=>s+(v-features[1][i])**2,0)<1e-12;
+const referenceFeatures=(c:CurveChainConfig,scale:number)=>c.references.map(r=>
+  curveChainFeature(r.calibration.startFrame,r.calibration.endFrame,scale));
+
+/** Short authoring hints. Keep numerical residuals in the diagnostics report. */
+export function curveChainAdvice(c:CurveChainConfig,d?:CurveChainDiagnostics):string[] {
+  const hints:string[]=[];
+  if(d?.unsupportedScale)hints.push('接口及骨骼段的父骨骼缩放需为 1');
+  if(d?.degenerateReferences??(c.references.length===2&&duplicateFeatures(referenceFeatures(c,referenceScale(c)))))
+    hints.push('参考姿态重复，请调整两端的相对位置或朝向后重新录制');
+  const mismatch=c.references.some(r=>[0,r.points.length-2].some(i=>{
+    const length=Math.hypot(...sub(r.points[i+1],r.points[i]));
+    const fixed=(i===0?c.startEndpoint:c.endEndpoint).fixedLength;
+    return fixed<length*c.minStretch-1e-6||fixed>length*c.maxStretch+1e-6;
+  }));
+  if(mismatch)hints.push('端部超出伸缩范围，请调整固定长');
+  else if(d?.unreachable)hints.push(c.lengthMode==='fixed'
+    ?'接口不可达，请调整最大伸缩或改用自适应'
+    :'接口不可达，请调整固定长或伸缩范围');
+  else if(d&&d.lengthResidual>1e-5)hints.push('段长超出限制，请调整伸缩范围或提高解算品质');
+  if(d?.extremeFlip)hints.push('截面翻转，请检查两端朝向');
+  else if(d&&d.bendResidual>1e-3)hints.push('弯角超出限制，请调整最大弯角');
+  return hints;
+}
 
 /** Joint calibration is an authoring operation only; runtime never moves bindings.
  * Originals and the two measured errors survive every recalibration unchanged. */
@@ -133,7 +158,7 @@ export interface CurveChainEntry {
   groupUuid:string; config:CurveChainConfig; bones:string[]; parents:(string|undefined)[];
   startParent:string;endParent:string;scale:number;features:number[][];
   localPoints:Vec3[][];lengths:number[][];bindLengths:number[];offsets:number[][][];driver:number;meshBones:string[][];
-  twistPreferences:number[];
+  twistPreferences:number[];longAxes:number[];
 }
 export interface CurveChainScene {
   document:PhysicsProjectDocument;sourceGeometry:Geometry;geometry:Geometry;bindings:BoneBinding[];
@@ -191,13 +216,14 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
     // Refresh summaries without ever running joint calibration at runtime.
     const calibrated=calibrateCurveChain({...g.curveChain,calibrationMode:'explicit'});
     const c=calibrated.config;c.calibrationMode=g.curveChain.calibrationMode;
-    warnings.push(...calibrated.warnings.map(w=>`${g.groupUuid}：${w}`));
-    if(c.segmentGroupUuids.length<4||!c.references.length)throw new Error(`${g.groupUuid}：曲线链需要至少四段和 1–2 个参考姿态`);
+    const label=names.get(g.groupUuid)??'曲线链';
+    if(calibrated.warnings.length)warnings.push(`${label}：接口校准偏差较大，请检查参考姿态`);
+    if(c.segmentGroupUuids.length<4||!c.references.length)throw new Error(`${label}：曲线链需要至少四段和 1–2 个参考姿态`);
     const getName=(id:string)=>{const name=names.get(id);if(!name||!bones.has(name))throw new Error(`${id}：曲线链骨骼不存在`);return name;};
     getName(g.groupUuid);
     const targetBones=c.segmentGroupUuids.map(getName),parents=targetBones.map(n=>bones.get(n)?.parent);
     const startParent=getName(c.startEndpoint.parentGroupUuid),endParent=getName(c.endEndpoint.parentGroupUuid);
-    if(physicsAncestor(startParent)||physicsAncestor(endParent))throw new Error('曲线链接口首版只支持普通动画骨骼，不能跟随物理骨骼或其后代');
+    if(physicsAncestor(startParent)||physicsAncestor(endParent))throw new Error('曲线链接口仅支持普通动画骨骼，不能跟随物理骨骼或其后代');
     if(c.mode==='chain'&&parents.slice(1).some((p,i)=>p!==targetBones[i]))throw new Error('chain 模式必须是有序直接父子链');
     if(c.mode==='segments'&&parents.some(p=>p!==parents[0]))throw new Error('segments 模式必须是同级独立段');
     for(let i=0;i<targetBones.length;i++){
@@ -207,9 +233,7 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
         let p=names.get(other.groupUuid);while(p){if(p===targetBones[i])throw new Error('曲线链目标与其他物理求解器层级重叠');p=bones.get(p)?.parent;}
       }
     }
-    const scale=referenceScale(c),features=c.references.map(r=>curveChainFeature(r.calibration.startFrame,r.calibration.endFrame,scale));
-    if(features.length===2&&features[0].reduce((s,v,i)=>s+(v-features[1][i])**2,0)<1e-12)
-      warnings.push(`${g.groupUuid}：双参考特征退化/重复，确定性使用第一参考`);
+    const scale=referenceScale(c),features=referenceFeatures(c,scale);
     // The reference lives in the calibrated socket frame. Using the original
     // segment frame here applies socket calibration twice to the whole curve.
     const localPoints=c.references.map(r=>r.points.map(p=>localPoint(r.calibration.startFrame,p)));
@@ -242,7 +266,13 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
       const corrected=localPoints[ri].map((p,i)=>p.map((v,k)=>v+correction[i].reduce((s,w,j)=>s+w*deltas[j][k],0)) as Vec3);
       return transportedSections(corrected,start,end).twist*180/Math.PI;
     });
-    return {groupUuid:g.groupUuid,config:c,bones:targetBones,parents,startParent,endParent,scale,features,localPoints,lengths,bindLengths,offsets,driver:0,
+    const longAxes=offsets.map(cols=>cols.findIndex(col=>Math.abs(col[1])>.999999));
+    const unaligned=targetBones.filter((_,i)=>longAxes[i]<0);
+    if(unaligned.length){
+      const segments=unaligned.length>2?`${unaligned[0]} 等 ${unaligned.length} 段`:unaligned.join('、');
+      warnings.push(`${label}：${segments} 无法伸缩，请将段方向对齐骨骼局部轴`);
+    }
+    return {groupUuid:g.groupUuid,config:c,bones:targetBones,parents,startParent,endParent,scale,features,localPoints,lengths,bindLengths,offsets,longAxes,driver:0,
       meshBones:targetBones.map(()=>[]),twistPreferences};
   });
   const drivers=new Map<string,number>();
@@ -251,6 +281,7 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
     if(key&&!drivers.has(key))drivers.set(key,i);
     chain.driver=key?drivers.get(key)!:i;
     const driver=chains[chain.driver];
+    if(chain.driver===i)warnings.push(...curveChainAdvice(chain.config).map(w=>`${names.get(chain.groupUuid)}：${w}`));
     if(driver.config.references.length!==chain.config.references.length||
       driver.config.references.some((r,j)=>Math.abs(r.recordedTime-chain.config.references[j].recordedTime)>1e-6))
       throw new Error(`driveGroup ${key} 的参考数量/录制时间必须按相同姿态顺序对齐`);
@@ -258,12 +289,8 @@ export function createCurveChainScene(input:PhysicsProjectDocument,geometry:Geom
   const generated=clone(geometry),meshHelpers:CurveChainScene['meshHelpers']=[];
   const used=new Set(generated.bones.map(b=>b.name.toLowerCase()));
   for(const chain of chains)if(chain.config.mode==='chain')chain.bones.forEach((name,i)=>{
+    if(chain.longAxes[i]<0)return;
     const bone=generated.bones.find(b=>b.name===name)!;
-    const longAxis=chain.offsets[i].findIndex(col=>Math.abs(col[1])>.999999);
-    if(longAxis<0){
-      warnings.push(`${name}：段方向没有对齐骨骼局部轴，无法仅用缩放子骨骼表示伸长`);
-      return;
-    }
     // Reuse original mesh-only children when available (the pilot pack uses
     // this layout already). Never scale the joint itself or the next segment.
     chain.meshBones[i]=generated.bones.filter(child=>child.parent===name&&child.cubes?.length&&
@@ -365,10 +392,45 @@ function orthogonalNodes(out:string,t:string,n:string):any[] {
     unitExpr(out)];
 }
 
+// Solve at a recorded span, keeping the real distance in the cache key. A
+// coincident pair uses the nearest reference direction and zero output length.
+function adaptiveSpan(chain:CurveChainEntry,b:string) {
+  const spans=chain.features.map(f=>Math.hypot(...f.slice(0,3))*chain.scale);
+  const low=Math.min(...spans),high=Math.max(...spans),distance=chain.config.extensionDistance;
+  const fallback=chain.features[spans.indexOf(low)].slice(0,3);
+  const target=distance>0&&high>low
+    ?`math.lerp(${num(low)},${num(high)},math.clamp(t.cdistance/${num(distance)},0,1))`
+    :`math.clamp(t.cdistance,${num(low)},${num(high)})`;
+  return [
+    setVec('t.craw',axes.map((_,j)=>`${b}f${j}*${num(chain.scale)}`)),
+    A('t.cdistance',norm('t.craw')),A('t.ctarget',target),
+    // Closed reference curves have no useful longitudinal axis.
+    If('t.ctarget<0.000001',A('t.ctarget','t.cdistance')),
+    A(b+'ratio','t.ctarget>0?t.cdistance/t.ctarget:1'),
+    axes.map((a,j)=>A(b+'f'+j,`t.cdistance>0?t.craw${a}/t.cdistance*t.ctarget/${num(chain.scale)}:${num(fallback[j])}`))
+  ];
+}
+
+// Extend along the chord between the two stubs. The stubs keep their tangent
+// directions and the transverse deflection never grows with the extension.
+function extendCurve(b:string,point:(i:number)=>string,N:number) {
+  return If(`${b}ratio>1`,[
+    diff('t.caxis',point(N-1),point(1)),unitExpr('t.caxis'),
+    Array.from({length:N-3},(_,k)=>{
+      const p=point(k+2);
+      return [diff('t.crel',p,point(1)),A('t.cproj',dotExpr('t.crel','t.caxis')),
+        setVec(p,axes.map(a=>`${p}${a}+(${b}ratio-1)*(${point(1)}${a}+t.caxis${a}*t.cproj)`))];
+    }),
+    [1,N-1,N].map(i=>setVec(point(i),axes.map(a=>`${point(i)}${a}*${b}ratio`)))
+  ]);
+}
+
 function chainKernel(chain:CurveChainEntry,index:number) {
   const c=chain.config,b=`v.cc${index}_`,d=`v.cc${chain.driver}_`,N=chain.bones.length,point=(i:number)=>`${b}p${i}_`;
   const nodes:any[]=[];
-  const features=chain.features,degenerate=features.length===2&&features[0].reduce((s,v,j)=>s+(v-features[1][j])**2,0)<1e-12;
+  const adaptive=c.lengthMode==='adaptive';
+  if(adaptive)nodes.push(adaptiveSpan(chain,b));
+  const features=chain.features,degenerate=duplicateFeatures(features);
   if(chain.driver===index){
     if(features.length===1||degenerate)nodes.push(A(b+'weight',0));
     else{
@@ -379,7 +441,8 @@ function chainKernel(chain:CurveChainEntry,index:number) {
   // Relative features, not clocks, control reuse. Very small changes are not
   // swallowed by a visual-motion threshold. Weight is part of follower keys.
   const changed=Array.from({length:12},(_,j)=>`(${b}f${j}-${b}old${j})*(${b}f${j}-${b}old${j})`).join('+');
-  nodes.push(A(b+'hit',`${b}ready&&(${changed})<0.00000000000000000001&&${b}weight==${b}oldweight`));
+  nodes.push(A(b+'hit',`${b}ready&&(${changed})<0.00000000000000000001&&${b}weight==${b}oldweight`+
+    (adaptive?`&&${b}ratio==${b}oldratio`:'')));
   const solve:any[]=[A(b+'solves',`${b}solves+1`),A(b+'ready',1),A(b+'oldweight',b+'weight'),
     Array.from({length:12},(_,j)=>A(b+'old'+j,b+'f'+j)),A(b+'flip',0)];
   const blend=(a:number,bv:number)=>`math.lerp(${num(a)},${num(bv)},${b}weight)`;
@@ -408,6 +471,12 @@ function chainKernel(chain:CurveChainEntry,index:number) {
   // tridiagonal system. Local edge-by-edge projection propagates a pull only
   // one joint per pass and is both slower and less accurate for long hoses.
   const edges=Array.from({length:N-2},(_,i)=>i+1),free=Array.from({length:N-3},(_,i)=>i+2);
+  if(adaptive)solve.push(A(b+'oldratio',b+'ratio'),
+    // A turn away from the sockets can make the inner chord longer even
+    // at a constant overall span. Distribute that pull over the free edges.
+    diff('t.cinner',point(N-1),point(1)),
+    A('t.cgrow',`math.max(1,${norm('t.cinner')}/(${edges.map(i=>b+'len'+i).join('+')}))`),
+    edges.map(i=>A(b+'len'+i,`${b}len${i}*t.cgrow`)));
   const fitLengths=(safety:boolean)=>{
   const lengths:any[]=[A('t.clengthChanged',0)];
   for(const i of edges)lengths.push(
@@ -473,17 +542,11 @@ function chainKernel(chain:CurveChainEntry,index:number) {
       If(`${b}iterations<4`,[shapeProximal(chain,b,free),fitLengths(false)]),
       fitLengths(true),bends,A(b+'iterations',b+'iterations+1')
     ])]))]));
-  // Residuals refer to the actual final output, without excluding fixed edges.
+  // Stretch limits apply in reference units, before intentional extension.
   solve.push(A(b+'lengthResidual',0),A(b+'bendResidual',0));
   for(let i=0;i<N;i++){
     solve.push(diff(`${b}t${i}_`,point(i+1),point(i)),A(b+'actual'+i,norm(`${b}t${i}_`)),
-      A(b+'lengthResidual',`math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`),
-      A('t.ccnorm',`math.max(${b}actual${i},0.000000000001)`),
-      setVec(`${b}t${i}_`,axes.map(a=>`${b}t${i}_${a}/t.ccnorm`)));
-    if(i)solve.push(If(`${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)}<${num(Math.cos(c.maxBendAngle*Math.PI/180))}`,[
-      A('t.cangle',`math.acos(math.clamp(${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)},-1,1))`),
-      A(b+'bendResidual',`math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
-      If('t.cangle>179.9',A(b+'flip',1))]));
+      A(b+'lengthResidual',`math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`));
   }
   solve.push(diff('t.cspan',point(N-1),point(1)),
     A(b+'unreachable',[
@@ -491,6 +554,23 @@ function chainKernel(chain:CurveChainEntry,index:number) {
       `${norm('t.cspan')}>(${Array.from({length:N-2},(_,i)=>b+'len'+(i+1)).join('+')})*${num(c.maxStretch)}+0.000001`,
       ...[0,N-1].flatMap(i=>[`${b}actual${i}<${b}len${i}*${num(c.minStretch)}-0.000001`,`${b}actual${i}>${b}len${i}*${num(c.maxStretch)}+0.000001`])
     ].join('||')));
+  solve.push(A(b+'endpointResidual',0));
+  fixed.forEach((id,k)=>solve.push(setVec('t.cerror',axes.map((a,j)=>`${point(id)}${a}-(${targets[k][j]})`)),
+    A(b+'endpointResidual',`math.max(${b}endpointResidual,${norm('t.cerror')})`)));
+  if(adaptive)solve.push(extendCurve(b,point,N),If(`${b}ratio>1`,Array.from({length:N},(_,i)=>[
+    diff(`${b}t${i}_`,point(i+1),point(i)),A(b+'actual'+i,norm(`${b}t${i}_`))])));
+  for(let i=0;i<N;i++){
+    solve.push(A('t.ccnorm',`math.max(${b}actual${i},0.000000000001)`),
+      setVec(`${b}t${i}_`,axes.map(a=>`${b}t${i}_${a}/t.ccnorm`)));
+    if(i)solve.push(If(`${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)}<${num(Math.cos(c.maxBendAngle*Math.PI/180))}`,[
+      A('t.cangle',`math.acos(math.clamp(${dotExpr(`${b}t${i-1}_`,`${b}t${i}_`)},-1,1))`),
+      A(b+'bendResidual',`math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
+      If('t.cangle>179.9',A(b+'flip',1))]));
+  }
+  // Contract only after normalizing the directions, including at zero span.
+  if(adaptive)solve.push(If(`${b}ratio<1`,Array.from({length:N},(_,i)=>[
+    A(b+'actual'+i,`${b}actual${i}*${b}ratio`),
+    setVec(point(i+1),axes.map(a=>`${point(i+1)}${a}*${b}ratio`))])));
   // Parallel transport in the start frame, with deterministic antiparallel branch.
   solve.push(setVec('t.cn',[1,0,0]),orthogonalNodes(`${b}n0_`,`${b}t0_`,'t.cn'));
   for(let i=1;i<N;i++){
@@ -514,9 +594,6 @@ function chainKernel(chain:CurveChainEntry,index:number) {
       crossExpr('t.ctn',t,n),setVec(n,axes.map(a=>`${n}${a}*t.ccos+t.ctn${a}*t.csin`)),
       crossExpr(`${b}z${i}_`,n,t));
   }
-  solve.push(A(b+'endpointResidual',0));
-  fixed.forEach((id,k)=>solve.push(setVec('t.cerror',axes.map((a,j)=>`${point(id)}${a}-(${targets[k][j]})`)),
-    A(b+'endpointResidual',`math.max(${b}endpointResidual,${norm('t.cerror')})`)));
   solve.push(A(b+'sectionResidual',`math.max(math.acos(math.clamp(${b}n0_x,-1,1)),math.acos(math.clamp(${dotExpr(`${b}n${N-1}_`,'t.cend')},-1,1)))`),
     If(`${b}f7< -0.999999`,A(b+'flip',1)));
   nodes.push(If('!'+b+'hit',solve));
@@ -571,7 +648,7 @@ export function compileCurveChainScene(scene:CurveChainScene,id:string,reservedN
         setVec(out+'r',axes.map((a,j)=>`${out}r${a}-(${num((bone.rotation??[0,0,0])[j])})`)));
       // A serial chain never receives non-uniform scale. Flat pieces may scale
       // only on their longitudinal local axis if that axis is unambiguous.
-      const tangent=chain.offsets[i].map(col=>col[1]),longAxis=tangent.findIndex(v=>Math.abs(v)>.999999);
+      const longAxis=chain.longAxes[i];
       const scales=axes.map((_,j)=>chain.config.mode==='segments'&&longAxis===j
         ?`${b}actual${i}/${num(chain.bindLengths[i])}`:1);
       channels[bone.name]={position:axes.map(a=>out+'p'+a),rotation:axes.map(a=>out+'r'+a),scale:scales};
@@ -628,13 +705,13 @@ export function simulateCurveChainScene(scene:CurveChainScene,poses:Record<strin
     const b=`cc${i}_`,v=scope.v,warnings:string[]=[];
     const lengthResidual=v[b+'lengthResidual'],bendResidual=v[b+'bendResidual'],extremeFlip=!!v[b+'flip'];
     const driver=scene.chains[chain.driver];
-    const degenerateReferences=driver.features.length===2&&driver.features[0].reduce((s,n,j)=>s+(n-driver.features[1][j])**2,0)<1e-12;
+    const degenerateReferences=duplicateFeatures(driver.features);
     if(lengthResidual>1e-5)warnings.push(`长度约束残差 ${lengthResidual.toFixed(6)} 模型单位`);
     if(bendResidual>1e-3)warnings.push(`弯角约束残差 ${bendResidual.toFixed(4)}°`);
     if(v[b+'unreachable'])warnings.push('固定端部与长度范围不相容：不可达，保留固定接口并报告残差');
     if(extremeFlip)warnings.push('极端翻转：截面角可能发生分支切换');
     if(degenerateReferences)warnings.push('双参考特征退化/重复：使用第一参考');
-    if(v[b+'scaleError'])warnings.push('接口/父骨骼缩放不是 1；首版不支持缩放接口');
+    if(v[b+'scaleError'])warnings.push('接口及骨骼段的父骨骼缩放需为 1');
     return {groupUuid:chain.groupUuid,lengthResidual,bendResidual,endpointResidual:v[b+'endpointResidual'],sectionResidual:v[b+'sectionResidual'],
       unreachable:!!v[b+'unreachable'],extremeFlip,degenerateReferences,unsupportedScale:!!v[b+'scaleError'],
       weight:v[b+'weight'],cacheHit:!!v[b+'hit'],solves:v[b+'solves'],warnings};

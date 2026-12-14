@@ -7,6 +7,10 @@ let cached: { signature: string; scene: PhysicsScene } | null = null;
 export function clearSceneCache(): void { cached = null; }
 
 export function currentGeometry(): Geometry {
+  return currentBedrockModel().geometry;
+}
+
+export function currentBedrockModel(): {geometry:Geometry; formatVersion?:string} {
   // Native baked helpers are output, not simulation input. Retain editable source cubes.
   const sources = typeof Cube === 'undefined' ? [] : Cube.all.filter(isSourceCube);
   const flags = sources.map(cube => cube.export);
@@ -19,7 +23,7 @@ export function currentGeometry(): Geometry {
   if (!geometry?.bones?.length) throw new Error('当前模型没有可导出的骨骼。');
   const helpers = new Set((typeof Group === 'undefined' ? [] : Group.all).filter(isBakedGroup).map(group => group.name));
   geometry.bones = geometry.bones.filter((bone: any) => !helpers.has(bone.name));
-  return geometry;
+  return {geometry,formatVersion:raw.format_version};
 }
 
 export function currentScene(client?: any) {

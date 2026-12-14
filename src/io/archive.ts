@@ -1,8 +1,7 @@
 import JSZip from 'jszip';
-import { clone } from '../state/document';
 import type { Geometry } from '../runtime/rigid';
 import { compilePhysicsScene, isDeformable, type PhysicsScene } from '../runtime/scene';
-import { simulateCurveChainScene, curveChainBindPoses } from '../runtime/curve-chain';
+import { simulateCurveChainScene, curveChainBindPoses, curveChainAdvice } from '../runtime/curve-chain';
 import { colliderPairBudget } from '../runtime/surface-collision';
 import type { BakedAnimation } from '../runtime/bake';
 import type { ExportPhysicsOptions, CurveChainDiagnostics } from '../types/physics';
@@ -35,7 +34,7 @@ export function exportFileName(value: string): string {
   return name;
 }
 
-export function validateExportOptions(options: ExportPhysicsOptions, deformable: boolean): void {
+export function validateExportOptions(options: ExportPhysicsOptions, needsRenderer: boolean): void {
   exportFileName(options.fileName);
   if (!/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(options.targetIdentifier.trim())) {
     throw new Error('请输入目标实体或附着物标识，例如 minecraft:armor_stand。');
@@ -44,27 +43,9 @@ export function validateExportOptions(options: ExportPhysicsOptions, deformable:
   if (!/^[a-z][a-z0-9_]*$/i.test(options.geometryAlias.trim())) {
     throw new Error('请输入目标定义中使用的模型别名，例如 default。');
   }
-  if (deformable && !/^controller\.render\.[a-z0-9_.-]+$/i.test(options.renderController.trim())) {
+  if (needsRenderer && !/^controller\.render\.[a-z0-9_.-]+$/i.test(options.renderController.trim())) {
     throw new Error('请输入现有渲染控制器标识，例如 controller.render.default。');
   }
-}
-
-/** Bone names and the geometry identifier locate edits. Empty cubes replaces the
- * source cubes; it must not be treated as an array to append during integration. */
-export function geometryFragment(source: Geometry, generated: Geometry): any | undefined {
-  const original = new Map(source.bones.map(bone => [bone.name, bone]));
-  const bones = generated.bones.flatMap(bone => {
-    const before = original.get(bone.name);
-    if (!before) return [clone(bone)];
-    const changed = Object.fromEntries(Object.entries(bone).filter(([key, value]) =>
-      key !== 'name' &&
-      !(key === 'cubes' && !before.cubes?.length && Array.isArray(value) && !value.length) &&
-      JSON.stringify(value) !== JSON.stringify(before[key])));
-    return Object.keys(changed).length ? [{ name: bone.name, ...clone(changed) }] : [];
-  });
-  return bones.length ? {
-    'minecraft:geometry': [{ description: { identifier: source.description.identifier }, bones }]
-  } : undefined;
 }
 
 function fragmentTarget(options: ExportPhysicsOptions, source: Geometry) {
@@ -78,11 +59,10 @@ function fragmentTarget(options: ExportPhysicsOptions, source: Geometry) {
   };
 }
 
-function addGeometryFragments(files: PackFiles, source: Geometry, generated: Geometry, options: ExportPhysicsOptions) {
-  const fragment = geometryFragment(source, generated);
-  if (!fragment) return;
-  const paths = fragmentTarget(options, source);
-  files.set(paths.geometryPath, jsonBytes(fragment));
+function addModel(files: PackFiles, paths:ReturnType<typeof fragmentTarget>, geometry:Geometry,
+  options:ExportPhysicsOptions, needsRenderer:boolean, formatVersion='1.12.0') {
+  files.set(paths.geometryPath, jsonBytes({format_version:formatVersion,'minecraft:geometry':[geometry]}));
+  if (!needsRenderer) return;
   // Patch the user's existing renderer; do not invent materials, textures or a
   // replacement controller whose defaults could change the model's appearance.
   files.set(paths.renderPath, jsonBytes({
@@ -90,10 +70,46 @@ function addGeometryFragments(files: PackFiles, source: Geometry, generated: Geo
   }));
 }
 
-/** Only additions and required replacements; no original pack or model copy. */
-export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysicsOptions, previewDiagnostics:CurveChainDiagnostics[]=[]) {
+/** Use the actual script arrays. A repeated carrier is a separate execution slot. */
+function addReadme(files:PackFiles, paths:ReturnType<typeof fragmentTarget>, options:ExportPhysicsOptions,
+  geometry:Geometry, scripts:Partial<ReturnType<typeof runtimeSchedule>['scripts']>) {
+  const alias=options.geometryAlias.trim(), model=geometry.description.identifier;
+  const lines=[
+    `# ${options.targetIdentifier.trim()}`, '',
+    `用 \`${paths.geometryPath}\` 替换原模型。多模型文件只替换 \`${model}\` 整项。`, '',
+    '```diff',
+    '@@ 原动画文件 → animations @@',
+    `+ ${paths.animationPath} → animations 下的全部定义`, '',
+    `@@ ${targetKey(options.targetKind)} → description.geometry @@`,
+    `+ "${alias}": ${JSON.stringify(model)}`,
+    ...(scripts.pre_animation?['','@@ description @@',`+ "queryable_geometry": "${alias}"`]:[]),
+    '', '@@ description.animations @@',
+    `+ ${paths.definitionPath} → description.animations 下的全部别名`
+  ];
+  if(scripts.should_update_bones_and_effects_offscreen)lines.push('','@@ description.scripts @@',
+    '+ "should_update_bones_and_effects_offscreen": true');
+  for(const key of ['initialize','pre_animation','animate'] as const){
+    const values=scripts[key];
+    if(!values?.length)continue;
+    lines.push('',`@@ description.scripts.${key} · ${key==='animate'?'追加到驱动动画和控制器之后':'末尾追加'} @@`);
+    // Large simulations may dispatch thousands of calls. Point to the exact
+    // array instead of printing an abbreviated, unsafe-to-copy sequence.
+    if(key==='animate'&&values.length>16)
+      lines.push(`+ 按原顺序追加上述片段的 scripts.animate 全部 ${values.length} 项，保留条件和重复调用`);
+    else lines.push(...values.map((v,i)=>`+ ${JSON.stringify(v)}${i<values.length-1?',':''}`));
+  }
+  if(files.has(paths.renderPath))lines.push('',`@@ render_controllers → ${options.renderController.trim()} @@`,
+    '+ "rebuild_animation_matrices": true');
+  lines.push('```','');
+  if(scripts.pre_animation)lines.push('启用条件只改 `v.sp_enabled=1;` 中的 `1`。');
+  lines.push('同名字段更新原值。重新导出时替换上次添加的内容。','');
+  files.set('README.md',new TextEncoder().encode(lines.join('\n')));
+}
+
+export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysicsOptions, previewDiagnostics:CurveChainDiagnostics[]=[],formatVersion?:string) {
   const deformable = isDeformable(scene);
-  validateExportOptions(options, deformable || Boolean(scene.curveChains?.meshHelpers.length));
+  const needsRenderer=deformable||Boolean(scene.curveChains);
+  validateExportOptions(options, needsRenderer);
   const source = deformable ? scene.sourceGeometry : scene.curveChains?.sourceGeometry??scene.geometry;
   const paths = fragmentTarget(options, source), files: PackFiles = new Map();
   // No resource pack is available to scan for variable collisions. Give exports
@@ -109,13 +125,21 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
     } }
   }));
   files.set(paths.animationPath, jsonBytes({animations:schedule.animations}));
-  addGeometryFragments(files, source, schedule.geometry, options);
+  addModel(files,paths,schedule.geometry,options,needsRenderer,formatVersion);
   const bindDiagnostics=scene.curveChains
     ?simulateCurveChainScene(scene.curveChains,curveChainBindPoses(scene.curveChains.geometry)).diagnostics():[];
   const liveDiagnostics=previewDiagnostics.filter(d=>scene.curveChains?.chains.some(c=>c.groupUuid===d.groupUuid));
   const diagnostics=[...bindDiagnostics,...liveDiagnostics];
-  const warnings=[...(scene.curveChains?.warnings??[]),...diagnostics.flatMap(d=>d.warnings.map(w=>`${d.groupUuid}：${w}`))];
-  if(deformable)warnings.push(...scene.clothWarnings.map(w=>w.message));
+  const chains=scene.curveChains;
+  const warnings=[...new Set([
+    ...(chains?.warnings??[]),
+    ...diagnostics.flatMap(d=>{
+      const chain=chains?.chains.find(c=>c.groupUuid===d.groupUuid);
+      const name=chains?.bindings.find(b=>b.uuid===d.groupUuid)?.name??'曲线链';
+      return chain?curveChainAdvice(chain.config,d).map(w=>`${name}：${w}`):[];
+    }),
+    ...(deformable?scene.clothWarnings.map(w=>w.message):[])
+  ])];
   // Warnings never block an export. Persist the numeric diagnostics beside the
   // fragment so integrations can display them even without a live preview.
   if(scene.curveChains)files.set('simple_physics/curve_chain_diagnostics.json',jsonBytes({
@@ -127,6 +151,7 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
   }));
   const rigid=deformable?scene.rigid:scene;
   const stats={
+    warnings,
     particles:deformable?scene.points.length:0,
     tiles:deformable?scene.tiles.length:0,
     helpers:schedule.geometry.bones.length-source.bones.length,
@@ -139,12 +164,14 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
     maxExpression:schedule.maxExpression,
     jsonBytes:[...files.values()].reduce((n,data)=>n+data.byteLength,0)
   };
+  addReadme(files,paths,options,schedule.geometry,schedule.scripts);
   return { files, program, diagnostics, warnings, stats };
 }
 export type FragmentStats=ReturnType<typeof buildPhysicsFragments>['stats'];
 
-export function buildBakedFragments(source: Geometry, result: BakedAnimation, options: ExportPhysicsOptions): PackFiles {
-  validateExportOptions(options, Boolean(geometryFragment(source, result.geometry)));
+export function buildBakedFragments(source: Geometry, result: BakedAnimation, options: ExportPhysicsOptions,formatVersion?:string): PackFiles {
+  const needsRenderer=JSON.stringify(source.bones)!==JSON.stringify(result.geometry.bones);
+  validateExportOptions(options, needsRenderer);
   if (!result.physicsBones) throw new Error('烘焙结果缺少物理骨骼信息，请重新烘焙。');
   const paths = fragmentTarget(options, source), files: PackFiles = new Map();
   const animationId = `animation.simple_physics.${paths.id}.baked`;
@@ -154,12 +181,14 @@ export function buildBakedFragments(source: Geometry, result: BakedAnimation, op
     bones: Object.fromEntries(Object.entries(result.animation.bones).filter(([name]) => physicsBones.has(name)))
   };
   files.set(paths.animationPath, jsonBytes({ animations: { [animationId]: animation } }));
+  const scripts={animate:[alias]};
   files.set(paths.definitionPath, jsonBytes({
     [targetKey(options.targetKind)]: { description: {
-      animations: { [alias]: animationId }, scripts: { animate: [alias] }
+      animations: { [alias]: animationId }, scripts
     } }
   }));
-  addGeometryFragments(files, source, result.geometry, options);
+  addModel(files,paths,result.geometry,options,needsRenderer,formatVersion);
+  addReadme(files,paths,options,result.geometry,scripts);
   if(result.diagnostics?.length)files.set('simple_physics/curve_chain_diagnostics.json',jsonBytes({
     sampledPose:'baked_samples',diagnostics:result.diagnostics,
     warnings:[...new Set(result.diagnostics.flatMap(d=>d.warnings.map(w=>`${d.groupUuid}：${w}`)))]

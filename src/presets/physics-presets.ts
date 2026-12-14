@@ -201,7 +201,7 @@ export function createCurveChainReference():CurveChainReference {
 export function createDefaultCurveChainConfig():CurveChainConfig {
   const endpoint=()=>({parentGroupUuid:'',position:[0,0,0] as [number,number,number],
     rotation:[0,0,0] as [number,number,number],fixedLength:1});
-  return {enabled:false,mode:'chain',segmentGroupUuids:[],driveGroup:'',startEndpoint:endpoint(),
+  return {enabled:false,mode:'chain',lengthMode:'fixed',extensionDistance:0,segmentGroupUuids:[],driveGroup:'',startEndpoint:endpoint(),
     endEndpoint:endpoint(),shapeRetention:.85,minStretch:.85,maxStretch:1.15,maxBendAngle:100,
     quality:'medium',references:[],calibrationMode:'joint'};
 }

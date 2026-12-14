@@ -8,6 +8,7 @@ import {
   SOFT_BODY_PRESETS
 } from '../presets/physics-presets';
 import { physicsStore } from '../state/store';
+import { curveChainAdvice } from '../runtime/curve-chain';
 import type { CurveChainConfig, CurveChainEndpoint, CurveChainReference, GroupPhysicsComponentType, Vec3 } from '../types/physics';
 import { getPhysicsPreviewHook } from '../hooks/preview';
 import { defineVueComponent } from './vue-component';
@@ -243,7 +244,7 @@ const PANEL_TEMPLATE = /* html */ `
               </select>
             </div>
           </div>
-          <div class="sp_bar" :key="side.key + 'length'" title="端部沿切线保持刚直的长度（模型单位）">
+          <div class="sp_bar" :key="side.key + 'length'" title="端部沿切线保持刚直的长度（模型单位），自适应时随整条曲线链伸缩">
             <label>{{ side.label }}固定长</label><div class="sp_field">
               <input class="dark_bordered" type="number" min="0" step="0.1" :value="curveChain[side.key + 'Endpoint'].fixedLength"
                 @change="editCurveEndpoint(side.key, {fixedLength: Number($event.target.value)})" />
@@ -281,6 +282,20 @@ const PANEL_TEMPLATE = /* html */ `
           <small v-if="curveError(ref)" class="sp_curve_error" :title="curveError(ref)">{{ curveError(ref) }}</small>
           <button class="sp_inline_btn" title="重命名参考姿态" @click="renameCurve(ref)"><i class="material-icons">edit</i></button>
           <button class="sp_inline_btn" title="删除参考姿态" @click="deleteCurve(ref.id)"><i class="material-icons">delete</i></button>
+        </div>
+        <div class="sp_bar" title="自适应时，整条曲线链随两端距离伸缩，各段仍按参考姿态解算">
+          <label>长度模式</label><div class="sp_field">
+            <select class="bb_select_native" :value="curveChain.lengthMode" @change="editCurve({lengthMode: $event.target.value})">
+              <option value="fixed">固定</option><option value="adaptive">自适应</option>
+            </select>
+          </div>
+        </div>
+        <div class="sp_bar" v-if="curveChain.lengthMode === 'adaptive' && curveChain.references.length === 2"
+          title="从 0 到展开距离，对应两端由近到远的两个参考姿态。单位为模型单位，0 为自动">
+          <label>展开距离</label><div class="sp_field">
+            <input class="dark_bordered" type="number" min="0" max="1000000" step="1" :value="curveChain.extensionDistance"
+              @change="editCurve({extensionDistance: Number($event.target.value)})" />
+          </div>
         </div>
         <div class="sp_bar" title="越高越贴近参考曲线造型，越低越顺应端点拉直">
           <label>形状保持</label><div class="sp_field sp_range_row">
@@ -961,10 +976,7 @@ export function createPhysicsInspectorPanel(): Panel {
       curveWarning(): string {
         void this.ui.revision;
         const d = getPhysicsPreviewHook().getCurveChainDiagnostics?.().find(d => d.groupUuid === this.ui.selectedGroupUuid);
-        if (!d || !(d.unreachable || d.extremeFlip || d.degenerateReferences || d.unsupportedScale || d.warnings.length)) return '';
-        return [...(d.unreachable ? ['接口不可达'] : []), ...(d.extremeFlip ? ['方向翻转'] : []),
-          ...(d.degenerateReferences ? ['参考退化'] : []), ...(d.unsupportedScale ? ['不支持当前缩放'] : []),
-          ...d.warnings, `残差 ${Math.max(d.lengthResidual,d.endpointResidual).toFixed(3)} / ${Math.max(d.bendResidual,d.sectionResidual).toFixed(1)}°`].join(' · ');
+        return this.curveChain?curveChainAdvice(this.curveChain,d).join(' · '):'';
       },
       selectedGroupConfig() {
         const _rev = this.ui.revision;
@@ -1051,7 +1063,7 @@ export function createPhysicsInspectorPanel(): Panel {
       recordCurve() {
         this.curveAction(() => {
           const result = physicsStore.recordCurveChainReference();
-          if (result.warnings.length) Blockbench.showQuickMessage(result.warnings.slice(0,2).join('；'), 5000);
+          if (result.warnings.length) Blockbench.showQuickMessage('接口校准存在偏差，请检查参考姿态', 5000);
         });
       },
       curveError(ref: CurveChainReference): string {

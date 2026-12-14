@@ -2621,6 +2621,8 @@ THE SOFTWARE.
     return {
       enabled: false,
       mode: "chain",
+      lengthMode: "fixed",
+      extensionDistance: 0,
       segmentGroupUuids: [],
       driveGroup: "",
       startEndpoint: endpoint(),
@@ -3935,6 +3937,8 @@ THE SOFTWARE.
   }
   function validateCurveChain(c, id) {
     choice(c.mode, ["chain", "segments"], id);
+    choice(c.lengthMode, ["fixed", "adaptive"], id);
+    bounds(c.extensionDistance, id, 0, 1e6);
     choice(c.quality, ["low", "medium", "high"], id);
     choice(c.calibrationMode, ["joint", "explicit"], id);
     bounds(c.shapeRetention, id, 0, 1);
@@ -11062,6 +11066,25 @@ THE SOFTWARE.
     return [...mul(localPoint(start2, end.position), 1 / scale4), ...basis(end).flatMap((a) => localVector(start2, a))];
   }
   var referenceScale = (c) => Math.max(1e-6, c.references[0].points.slice(1).reduce((s, p2, i) => s + Math.hypot(...sub6(p2, c.references[0].points[i])), 0));
+  var duplicateFeatures = (features) => features.length === 2 && features[0].reduce((s, v, i) => s + (v - features[1][i]) ** 2, 0) < 1e-12;
+  var referenceFeatures = (c, scale4) => c.references.map((r) => curveChainFeature(r.calibration.startFrame, r.calibration.endFrame, scale4));
+  function curveChainAdvice(c, d) {
+    const hints = [];
+    if (d?.unsupportedScale) hints.push("接口及骨骼段的父骨骼缩放需为 1");
+    if (d?.degenerateReferences ?? (c.references.length === 2 && duplicateFeatures(referenceFeatures(c, referenceScale(c)))))
+      hints.push("参考姿态重复，请调整两端的相对位置或朝向后重新录制");
+    const mismatch = c.references.some((r) => [0, r.points.length - 2].some((i) => {
+      const length2 = Math.hypot(...sub6(r.points[i + 1], r.points[i]));
+      const fixed = (i === 0 ? c.startEndpoint : c.endEndpoint).fixedLength;
+      return fixed < length2 * c.minStretch - 1e-6 || fixed > length2 * c.maxStretch + 1e-6;
+    }));
+    if (mismatch) hints.push("端部超出伸缩范围，请调整固定长");
+    else if (d?.unreachable) hints.push(c.lengthMode === "fixed" ? "接口不可达，请调整最大伸缩或改用自适应" : "接口不可达，请调整固定长或伸缩范围");
+    else if (d && d.lengthResidual > 1e-5) hints.push("段长超出限制，请调整伸缩范围或提高解算品质");
+    if (d?.extremeFlip) hints.push("截面翻转，请检查两端朝向");
+    else if (d && d.bendResidual > 1e-3) hints.push("弯角超出限制，请调整最大弯角");
+    return hints;
+  }
   function calibrateCurveChain(config) {
     const c = clone(config), warnings = [];
     if (!c.references.length) return { config: c, warnings, errors: [] };
@@ -11167,8 +11190,9 @@ THE SOFTWARE.
       const calibrated = calibrateCurveChain({ ...g.curveChain, calibrationMode: "explicit" });
       const c = calibrated.config;
       c.calibrationMode = g.curveChain.calibrationMode;
-      warnings.push(...calibrated.warnings.map((w) => `${g.groupUuid}：${w}`));
-      if (c.segmentGroupUuids.length < 4 || !c.references.length) throw new Error(`${g.groupUuid}：曲线链需要至少四段和 1–2 个参考姿态`);
+      const label = names.get(g.groupUuid) ?? "曲线链";
+      if (calibrated.warnings.length) warnings.push(`${label}：接口校准偏差较大，请检查参考姿态`);
+      if (c.segmentGroupUuids.length < 4 || !c.references.length) throw new Error(`${label}：曲线链需要至少四段和 1–2 个参考姿态`);
       const getName = (id) => {
         const name2 = names.get(id);
         if (!name2 || !bones.has(name2)) throw new Error(`${id}：曲线链骨骼不存在`);
@@ -11177,7 +11201,7 @@ THE SOFTWARE.
       getName(g.groupUuid);
       const targetBones = c.segmentGroupUuids.map(getName), parents = targetBones.map((n2) => bones.get(n2)?.parent);
       const startParent = getName(c.startEndpoint.parentGroupUuid), endParent = getName(c.endEndpoint.parentGroupUuid);
-      if (physicsAncestor(startParent) || physicsAncestor(endParent)) throw new Error("曲线链接口首版只支持普通动画骨骼，不能跟随物理骨骼或其后代");
+      if (physicsAncestor(startParent) || physicsAncestor(endParent)) throw new Error("曲线链接口仅支持普通动画骨骼，不能跟随物理骨骼或其后代");
       if (c.mode === "chain" && parents.slice(1).some((p2, i) => p2 !== targetBones[i])) throw new Error("chain 模式必须是有序直接父子链");
       if (c.mode === "segments" && parents.some((p2) => p2 !== parents[0])) throw new Error("segments 模式必须是同级独立段");
       for (let i = 0; i < targetBones.length; i++) {
@@ -11192,9 +11216,7 @@ THE SOFTWARE.
           }
         }
       }
-      const scale4 = referenceScale(c), features = c.references.map((r) => curveChainFeature(r.calibration.startFrame, r.calibration.endFrame, scale4));
-      if (features.length === 2 && features[0].reduce((s, v, i) => s + (v - features[1][i]) ** 2, 0) < 1e-12)
-        warnings.push(`${g.groupUuid}：双参考特征退化/重复，确定性使用第一参考`);
+      const scale4 = referenceScale(c), features = referenceFeatures(c, scale4);
       const localPoints = c.references.map((r) => r.points.map((p2) => localPoint(r.calibration.startFrame, p2)));
       const lengths = c.references.map((r) => r.points.slice(1).map((p2, i) => Math.hypot(...sub6(p2, r.points[i]))));
       let bindStart = composeFrame(poseFrame(bindPoses[startParent]), endpointFrame(c.startEndpoint));
@@ -11226,6 +11248,12 @@ THE SOFTWARE.
         const corrected = localPoints[ri].map((p2, i) => p2.map((v, k) => v + correction[i].reduce((s, w, j) => s + w * deltas[j][k], 0)));
         return transportedSections(corrected, start2, end).twist * 180 / Math.PI;
       });
+      const longAxes = offsets.map((cols) => cols.findIndex((col) => Math.abs(col[1]) > 0.999999));
+      const unaligned = targetBones.filter((_, i) => longAxes[i] < 0);
+      if (unaligned.length) {
+        const segments = unaligned.length > 2 ? `${unaligned[0]} 等 ${unaligned.length} 段` : unaligned.join("、");
+        warnings.push(`${label}：${segments} 无法伸缩，请将段方向对齐骨骼局部轴`);
+      }
       return {
         groupUuid: g.groupUuid,
         config: c,
@@ -11239,6 +11267,7 @@ THE SOFTWARE.
         lengths,
         bindLengths,
         offsets,
+        longAxes,
         driver: 0,
         meshBones: targetBones.map(() => []),
         twistPreferences
@@ -11250,18 +11279,15 @@ THE SOFTWARE.
       if (key && !drivers.has(key)) drivers.set(key, i);
       chain2.driver = key ? drivers.get(key) : i;
       const driver = chains[chain2.driver];
+      if (chain2.driver === i) warnings.push(...curveChainAdvice(chain2.config).map((w) => `${names.get(chain2.groupUuid)}：${w}`));
       if (driver.config.references.length !== chain2.config.references.length || driver.config.references.some((r, j) => Math.abs(r.recordedTime - chain2.config.references[j].recordedTime) > 1e-6))
         throw new Error(`driveGroup ${key} 的参考数量/录制时间必须按相同姿态顺序对齐`);
     });
     const generated = clone(geometry), meshHelpers = [];
     const used = new Set(generated.bones.map((b) => b.name.toLowerCase()));
     for (const chain2 of chains) if (chain2.config.mode === "chain") chain2.bones.forEach((name2, i) => {
+      if (chain2.longAxes[i] < 0) return;
       const bone = generated.bones.find((b) => b.name === name2);
-      const longAxis = chain2.offsets[i].findIndex((col) => Math.abs(col[1]) > 0.999999);
-      if (longAxis < 0) {
-        warnings.push(`${name2}：段方向没有对齐骨骼局部轴，无法仅用缩放子骨骼表示伸长`);
-        return;
-      }
       chain2.meshBones[i] = generated.bones.filter((child) => child.parent === name2 && child.cubes?.length && !generated.bones.some((b) => b.parent === child.name) && (child.rotation ?? [0, 0, 0]).every((v) => v === 0) && JSON.stringify(child.pivot ?? [0, 0, 0]) === JSON.stringify(bone.pivot ?? [0, 0, 0])).map((b) => b.name);
       if (!bone.cubes?.length) return;
       let helper = name2 + "_physics_mesh", suffix = 1;
@@ -11380,10 +11406,42 @@ THE SOFTWARE.
       unitExpr(out)
     ];
   }
+  function adaptiveSpan(chain2, b) {
+    const spans = chain2.features.map((f) => Math.hypot(...f.slice(0, 3)) * chain2.scale);
+    const low = Math.min(...spans), high = Math.max(...spans), distance2 = chain2.config.extensionDistance;
+    const fallback = chain2.features[spans.indexOf(low)].slice(0, 3);
+    const target = distance2 > 0 && high > low ? `math.lerp(${num(low)},${num(high)},math.clamp(t.cdistance/${num(distance2)},0,1))` : `math.clamp(t.cdistance,${num(low)},${num(high)})`;
+    return [
+      setVec("t.craw", axes2.map((_, j) => `${b}f${j}*${num(chain2.scale)}`)),
+      A("t.cdistance", norm("t.craw")),
+      A("t.ctarget", target),
+      // Closed reference curves have no useful longitudinal axis.
+      If("t.ctarget<0.000001", A("t.ctarget", "t.cdistance")),
+      A(b + "ratio", "t.ctarget>0?t.cdistance/t.ctarget:1"),
+      axes2.map((a, j) => A(b + "f" + j, `t.cdistance>0?t.craw${a}/t.cdistance*t.ctarget/${num(chain2.scale)}:${num(fallback[j])}`))
+    ];
+  }
+  function extendCurve(b, point, N) {
+    return If(`${b}ratio>1`, [
+      diff("t.caxis", point(N - 1), point(1)),
+      unitExpr("t.caxis"),
+      Array.from({ length: N - 3 }, (_, k) => {
+        const p2 = point(k + 2);
+        return [
+          diff("t.crel", p2, point(1)),
+          A("t.cproj", dot("t.crel", "t.caxis")),
+          setVec(p2, axes2.map((a) => `${p2}${a}+(${b}ratio-1)*(${point(1)}${a}+t.caxis${a}*t.cproj)`))
+        ];
+      }),
+      [1, N - 1, N].map((i) => setVec(point(i), axes2.map((a) => `${point(i)}${a}*${b}ratio`)))
+    ]);
+  }
   function chainKernel(chain2, index) {
     const c = chain2.config, b = `v.cc${index}_`, d = `v.cc${chain2.driver}_`, N = chain2.bones.length, point = (i) => `${b}p${i}_`;
     const nodes = [];
-    const features = chain2.features, degenerate = features.length === 2 && features[0].reduce((s, v, j) => s + (v - features[1][j]) ** 2, 0) < 1e-12;
+    const adaptive = c.lengthMode === "adaptive";
+    if (adaptive) nodes.push(adaptiveSpan(chain2, b));
+    const features = chain2.features, degenerate = duplicateFeatures(features);
     if (chain2.driver === index) {
       if (features.length === 1 || degenerate) nodes.push(A(b + "weight", 0));
       else {
@@ -11392,7 +11450,7 @@ THE SOFTWARE.
       }
     } else nodes.push(A(b + "weight", d + "weight"));
     const changed = Array.from({ length: 12 }, (_, j) => `(${b}f${j}-${b}old${j})*(${b}f${j}-${b}old${j})`).join("+");
-    nodes.push(A(b + "hit", `${b}ready&&(${changed})<0.00000000000000000001&&${b}weight==${b}oldweight`));
+    nodes.push(A(b + "hit", `${b}ready&&(${changed})<0.00000000000000000001&&${b}weight==${b}oldweight` + (adaptive ? `&&${b}ratio==${b}oldratio` : "")));
     const solve = [
       A(b + "solves", `${b}solves+1`),
       A(b + "ready", 1),
@@ -11419,6 +11477,14 @@ THE SOFTWARE.
     const movableLength = Math.min(...chain2.bindLengths.slice(1, -1));
     const lengthTolerance = margin ? movableLength * margin * 0.1 : 1e-8;
     const edges = Array.from({ length: N - 2 }, (_, i) => i + 1), free = Array.from({ length: N - 3 }, (_, i) => i + 2);
+    if (adaptive) solve.push(
+      A(b + "oldratio", b + "ratio"),
+      // A turn away from the sockets can make the inner chord longer even
+      // at a constant overall span. Distribute that pull over the free edges.
+      diff("t.cinner", point(N - 1), point(1)),
+      A("t.cgrow", `math.max(1,${norm("t.cinner")}/(${edges.map((i) => b + "len" + i).join("+")}))`),
+      edges.map((i) => A(b + "len" + i, `${b}len${i}*t.cgrow`))
+    );
     const fitLengths = (safety) => {
       const lengths = [A("t.clengthChanged", 0)];
       for (const i of edges) lengths.push(
@@ -11506,15 +11572,8 @@ THE SOFTWARE.
       solve.push(
         diff(`${b}t${i}_`, point(i + 1), point(i)),
         A(b + "actual" + i, norm(`${b}t${i}_`)),
-        A(b + "lengthResidual", `math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`),
-        A("t.ccnorm", `math.max(${b}actual${i},0.000000000001)`),
-        setVec(`${b}t${i}_`, axes2.map((a) => `${b}t${i}_${a}/t.ccnorm`))
+        A(b + "lengthResidual", `math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`)
       );
-      if (i) solve.push(If(`${dot(`${b}t${i - 1}_`, `${b}t${i}_`)}<${num(Math.cos(c.maxBendAngle * Math.PI / 180))}`, [
-        A("t.cangle", `math.acos(math.clamp(${dot(`${b}t${i - 1}_`, `${b}t${i}_`)},-1,1))`),
-        A(b + "bendResidual", `math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
-        If("t.cangle>179.9", A(b + "flip", 1))
-      ]));
     }
     solve.push(
       diff("t.cspan", point(N - 1), point(1)),
@@ -11524,6 +11583,30 @@ THE SOFTWARE.
         ...[0, N - 1].flatMap((i) => [`${b}actual${i}<${b}len${i}*${num(c.minStretch)}-0.000001`, `${b}actual${i}>${b}len${i}*${num(c.maxStretch)}+0.000001`])
       ].join("||"))
     );
+    solve.push(A(b + "endpointResidual", 0));
+    fixed.forEach((id, k) => solve.push(
+      setVec("t.cerror", axes2.map((a, j) => `${point(id)}${a}-(${targets[k][j]})`)),
+      A(b + "endpointResidual", `math.max(${b}endpointResidual,${norm("t.cerror")})`)
+    ));
+    if (adaptive) solve.push(extendCurve(b, point, N), If(`${b}ratio>1`, Array.from({ length: N }, (_, i) => [
+      diff(`${b}t${i}_`, point(i + 1), point(i)),
+      A(b + "actual" + i, norm(`${b}t${i}_`))
+    ])));
+    for (let i = 0; i < N; i++) {
+      solve.push(
+        A("t.ccnorm", `math.max(${b}actual${i},0.000000000001)`),
+        setVec(`${b}t${i}_`, axes2.map((a) => `${b}t${i}_${a}/t.ccnorm`))
+      );
+      if (i) solve.push(If(`${dot(`${b}t${i - 1}_`, `${b}t${i}_`)}<${num(Math.cos(c.maxBendAngle * Math.PI / 180))}`, [
+        A("t.cangle", `math.acos(math.clamp(${dot(`${b}t${i - 1}_`, `${b}t${i}_`)},-1,1))`),
+        A(b + "bendResidual", `math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
+        If("t.cangle>179.9", A(b + "flip", 1))
+      ]));
+    }
+    if (adaptive) solve.push(If(`${b}ratio<1`, Array.from({ length: N }, (_, i) => [
+      A(b + "actual" + i, `${b}actual${i}*${b}ratio`),
+      setVec(point(i + 1), axes2.map((a) => `${point(i + 1)}${a}*${b}ratio`))
+    ])));
     solve.push(setVec("t.cn", [1, 0, 0]), orthogonalNodes(`${b}n0_`, `${b}t0_`, "t.cn"));
     for (let i = 1; i < N; i++) {
       const prev = `${b}t${i - 1}_`, t2 = `${b}t${i}_`, normal = `${b}n${i}_`, old = `${b}n${i - 1}_`;
@@ -11557,11 +11640,6 @@ THE SOFTWARE.
         cross(`${b}z${i}_`, n2, t2)
       );
     }
-    solve.push(A(b + "endpointResidual", 0));
-    fixed.forEach((id, k) => solve.push(
-      setVec("t.cerror", axes2.map((a, j) => `${point(id)}${a}-(${targets[k][j]})`)),
-      A(b + "endpointResidual", `math.max(${b}endpointResidual,${norm("t.cerror")})`)
-    ));
     solve.push(
       A(b + "sectionResidual", `math.max(math.acos(math.clamp(${b}n0_x,-1,1)),math.acos(math.clamp(${dot(`${b}n${N - 1}_`, "t.cend")},-1,1)))`),
       If(`${b}f7< -0.999999`, A(b + "flip", 1))
@@ -11627,7 +11705,7 @@ THE SOFTWARE.
           ], [A(out + "rx", 0), A(out + "rz", `-math.atan2(-${mget(out, 0, 1)},${mget(out, 1, 1)})`)]),
           setVec(out + "r", axes2.map((a, j) => `${out}r${a}-(${num((bone.rotation ?? [0, 0, 0])[j])})`))
         );
-        const tangent = chain2.offsets[i].map((col) => col[1]), longAxis = tangent.findIndex((v) => Math.abs(v) > 0.999999);
+        const longAxis = chain2.longAxes[i];
         const scales = axes2.map((_, j) => chain2.config.mode === "segments" && longAxis === j ? `${b}actual${i}/${num(chain2.bindLengths[i])}` : 1);
         channels[bone.name] = { position: axes2.map((a) => out + "p" + a), rotation: axes2.map((a) => out + "r" + a), scale: scales };
         for (const mesh of chain2.meshBones[i]) channels[mesh] = { position: [0, 0, 0], rotation: [0, 0, 0], scale: axes2.map((_, j) => longAxis === j ? `${b}actual${i}/${num(chain2.bindLengths[i])}` : 1) };
@@ -11716,13 +11794,13 @@ THE SOFTWARE.
       const b = `cc${i}_`, v = scope.v, warnings = [];
       const lengthResidual = v[b + "lengthResidual"], bendResidual = v[b + "bendResidual"], extremeFlip = !!v[b + "flip"];
       const driver = scene.chains[chain2.driver];
-      const degenerateReferences = driver.features.length === 2 && driver.features[0].reduce((s, n2, j) => s + (n2 - driver.features[1][j]) ** 2, 0) < 1e-12;
+      const degenerateReferences = duplicateFeatures(driver.features);
       if (lengthResidual > 1e-5) warnings.push(`长度约束残差 ${lengthResidual.toFixed(6)} 模型单位`);
       if (bendResidual > 1e-3) warnings.push(`弯角约束残差 ${bendResidual.toFixed(4)}°`);
       if (v[b + "unreachable"]) warnings.push("固定端部与长度范围不相容：不可达，保留固定接口并报告残差");
       if (extremeFlip) warnings.push("极端翻转：截面角可能发生分支切换");
       if (degenerateReferences) warnings.push("双参考特征退化/重复：使用第一参考");
-      if (v[b + "scaleError"]) warnings.push("接口/父骨骼缩放不是 1；首版不支持缩放接口");
+      if (v[b + "scaleError"]) warnings.push("接口及骨骼段的父骨骼缩放需为 1");
       return {
         groupUuid: chain2.groupUuid,
         lengthResidual,
@@ -12090,6 +12168,9 @@ THE SOFTWARE.
     cached = null;
   }
   function currentGeometry() {
+    return currentBedrockModel().geometry;
+  }
+  function currentBedrockModel() {
     const sources = typeof Cube === "undefined" ? [] : Cube.all.filter(isSourceCube);
     const flags = sources.map((cube) => cube.export);
     let raw;
@@ -12107,7 +12188,7 @@ THE SOFTWARE.
     if (!geometry?.bones?.length) throw new Error("当前模型没有可导出的骨骼。");
     const helpers = new Set((typeof Group === "undefined" ? [] : Group.all).filter(isBakedGroup).map((group) => group.name));
     geometry.bones = geometry.bones.filter((bone) => !helpers.has(bone.name));
-    return geometry;
+    return { geometry, formatVersion: raw.format_version };
   }
   function currentScene(client) {
     const document2 = physicsStore.getDocumentSnapshot(), geometry = currentGeometry(), bindings = physicsStore.getBoneBindings();
@@ -15647,7 +15728,7 @@ THE SOFTWARE.
     }
     return name2;
   }
-  function validateExportOptions(options, deformable) {
+  function validateExportOptions(options, needsRenderer) {
     exportFileName(options.fileName);
     if (!/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(options.targetIdentifier.trim())) {
       throw new Error("请输入目标实体或附着物标识，例如 minecraft:armor_stand。");
@@ -15656,21 +15737,9 @@ THE SOFTWARE.
     if (!/^[a-z][a-z0-9_]*$/i.test(options.geometryAlias.trim())) {
       throw new Error("请输入目标定义中使用的模型别名，例如 default。");
     }
-    if (deformable && !/^controller\.render\.[a-z0-9_.-]+$/i.test(options.renderController.trim())) {
+    if (needsRenderer && !/^controller\.render\.[a-z0-9_.-]+$/i.test(options.renderController.trim())) {
       throw new Error("请输入现有渲染控制器标识，例如 controller.render.default。");
     }
-  }
-  function geometryFragment(source2, generated) {
-    const original = new Map(source2.bones.map((bone) => [bone.name, bone]));
-    const bones = generated.bones.flatMap((bone) => {
-      const before = original.get(bone.name);
-      if (!before) return [clone(bone)];
-      const changed = Object.fromEntries(Object.entries(bone).filter(([key, value]) => key !== "name" && !(key === "cubes" && !before.cubes?.length && Array.isArray(value) && !value.length) && JSON.stringify(value) !== JSON.stringify(before[key])));
-      return Object.keys(changed).length ? [{ name: bone.name, ...clone(changed) }] : [];
-    });
-    return bones.length ? {
-      "minecraft:geometry": [{ description: { identifier: source2.description.identifier }, bones }]
-    } : void 0;
   }
   function fragmentTarget(options, source2) {
     const id = stableId(`${options.targetKind}:${options.targetIdentifier.trim()}:${source2.description.identifier}`);
@@ -15682,18 +15751,58 @@ THE SOFTWARE.
       renderPath: `render_controllers/simple_physics_${id}.render_controllers.json`
     };
   }
-  function addGeometryFragments(files, source2, generated, options) {
-    const fragment = geometryFragment(source2, generated);
-    if (!fragment) return;
-    const paths = fragmentTarget(options, source2);
-    files.set(paths.geometryPath, jsonBytes(fragment));
+  function addModel(files, paths, geometry, options, needsRenderer, formatVersion = "1.12.0") {
+    files.set(paths.geometryPath, jsonBytes({ format_version: formatVersion, "minecraft:geometry": [geometry] }));
+    if (!needsRenderer) return;
     files.set(paths.renderPath, jsonBytes({
       render_controllers: { [options.renderController.trim()]: { rebuild_animation_matrices: true } }
     }));
   }
-  function buildPhysicsFragments(scene, options, previewDiagnostics = []) {
+  function addReadme(files, paths, options, geometry, scripts) {
+    const alias = options.geometryAlias.trim(), model = geometry.description.identifier;
+    const lines = [
+      `# ${options.targetIdentifier.trim()}`,
+      "",
+      `用 \`${paths.geometryPath}\` 替换原模型。多模型文件只替换 \`${model}\` 整项。`,
+      "",
+      "```diff",
+      "@@ 原动画文件 → animations @@",
+      `+ ${paths.animationPath} → animations 下的全部定义`,
+      "",
+      `@@ ${targetKey(options.targetKind)} → description.geometry @@`,
+      `+ "${alias}": ${JSON.stringify(model)}`,
+      ...scripts.pre_animation ? ["", "@@ description @@", `+ "queryable_geometry": "${alias}"`] : [],
+      "",
+      "@@ description.animations @@",
+      `+ ${paths.definitionPath} → description.animations 下的全部别名`
+    ];
+    if (scripts.should_update_bones_and_effects_offscreen) lines.push(
+      "",
+      "@@ description.scripts @@",
+      '+ "should_update_bones_and_effects_offscreen": true'
+    );
+    for (const key of ["initialize", "pre_animation", "animate"]) {
+      const values = scripts[key];
+      if (!values?.length) continue;
+      lines.push("", `@@ description.scripts.${key} · ${key === "animate" ? "追加到驱动动画和控制器之后" : "末尾追加"} @@`);
+      if (key === "animate" && values.length > 16)
+        lines.push(`+ 按原顺序追加上述片段的 scripts.animate 全部 ${values.length} 项，保留条件和重复调用`);
+      else lines.push(...values.map((v, i) => `+ ${JSON.stringify(v)}${i < values.length - 1 ? "," : ""}`));
+    }
+    if (files.has(paths.renderPath)) lines.push(
+      "",
+      `@@ render_controllers → ${options.renderController.trim()} @@`,
+      '+ "rebuild_animation_matrices": true'
+    );
+    lines.push("```", "");
+    if (scripts.pre_animation) lines.push("启用条件只改 `v.sp_enabled=1;` 中的 `1`。");
+    lines.push("同名字段更新原值。重新导出时替换上次添加的内容。", "");
+    files.set("README.md", new TextEncoder().encode(lines.join("\n")));
+  }
+  function buildPhysicsFragments(scene, options, previewDiagnostics = [], formatVersion) {
     const deformable = isDeformable(scene);
-    validateExportOptions(options, deformable || Boolean(scene.curveChains?.meshHelpers.length));
+    const needsRenderer = deformable || Boolean(scene.curveChains);
+    validateExportOptions(options, needsRenderer);
     const source2 = deformable ? scene.sourceGeometry : scene.curveChains?.sourceGeometry ?? scene.geometry;
     const paths = fragmentTarget(options, source2), files = /* @__PURE__ */ new Map();
     const prefix = `sp_${paths.id.slice(paths.id.lastIndexOf("_") + 1)}_`;
@@ -15708,12 +15817,20 @@ THE SOFTWARE.
       } }
     }));
     files.set(paths.animationPath, jsonBytes({ animations: schedule.animations }));
-    addGeometryFragments(files, source2, schedule.geometry, options);
+    addModel(files, paths, schedule.geometry, options, needsRenderer, formatVersion);
     const bindDiagnostics = scene.curveChains ? simulateCurveChainScene(scene.curveChains, curveChainBindPoses(scene.curveChains.geometry)).diagnostics() : [];
     const liveDiagnostics = previewDiagnostics.filter((d) => scene.curveChains?.chains.some((c) => c.groupUuid === d.groupUuid));
     const diagnostics = [...bindDiagnostics, ...liveDiagnostics];
-    const warnings = [...scene.curveChains?.warnings ?? [], ...diagnostics.flatMap((d) => d.warnings.map((w) => `${d.groupUuid}：${w}`))];
-    if (deformable) warnings.push(...scene.clothWarnings.map((w) => w.message));
+    const chains = scene.curveChains;
+    const warnings = [.../* @__PURE__ */ new Set([
+      ...chains?.warnings ?? [],
+      ...diagnostics.flatMap((d) => {
+        const chain2 = chains?.chains.find((c) => c.groupUuid === d.groupUuid);
+        const name2 = chains?.bindings.find((b) => b.uuid === d.groupUuid)?.name ?? "曲线链";
+        return chain2 ? curveChainAdvice(chain2.config, d).map((w) => `${name2}：${w}`) : [];
+      }),
+      ...deformable ? scene.clothWarnings.map((w) => w.message) : []
+    ])];
     if (scene.curveChains) files.set("simple_physics/curve_chain_diagnostics.json", jsonBytes({
       bindPose: bindDiagnostics,
       suppliedPreview: liveDiagnostics,
@@ -15734,6 +15851,7 @@ THE SOFTWARE.
     }));
     const rigid = deformable ? scene.rigid : scene;
     const stats = {
+      warnings,
       particles: deformable ? scene.points.length : 0,
       tiles: deformable ? scene.tiles.length : 0,
       helpers: schedule.geometry.bones.length - source2.bones.length,
@@ -15746,6 +15864,7 @@ THE SOFTWARE.
       maxExpression: schedule.maxExpression,
       jsonBytes: [...files.values()].reduce((n2, data) => n2 + data.byteLength, 0)
     };
+    addReadme(files, paths, options, schedule.geometry, schedule.scripts);
     return { files, program, diagnostics, warnings, stats };
   }
   async function zipPack(files) {
@@ -15761,8 +15880,9 @@ THE SOFTWARE.
       if (!project) throw new Error("请先打开模型。");
       const name2 = exportFileName(request.options.fileName);
       const liveDiagnostics = getPhysicsPreviewHook().getCurveChainDiagnostics?.() ?? [];
-      const scene = createPhysicsScene(request.document, currentGeometry(), physicsStore.getBoneBindings());
-      const { files, warnings, diagnostics, stats } = buildPhysicsFragments(scene, request.options, liveDiagnostics);
+      const { geometry, formatVersion } = currentBedrockModel();
+      const scene = createPhysicsScene(request.document, geometry, physicsStore.getBoneBindings());
+      const { files, warnings, diagnostics, stats } = buildPhysicsFragments(scene, request.options, liveDiagnostics, formatVersion);
       const checkProject = () => {
         if (!ModelProject.all.includes(project)) throw new Error("原项目已关闭，无法完成导出。");
         if (Project !== project) throw new Error("项目已切换，请重新导出。");
@@ -15776,7 +15896,7 @@ THE SOFTWARE.
       const outputLabel = `${name2}.zip`;
       Blockbench.export({
         resource_id: "simple_physics_package",
-        type: "资源包代码片段",
+        type: "物理资源包",
         extensions: ["zip"],
         name: name2,
         savetype: "buffer",
@@ -15846,11 +15966,13 @@ THE SOFTWARE.
         `柔体与碰撞体候选 ${s.flexiblePairs} 对/轮`
       ] : [],
       ...s.rigidIterations ? [`刚体：${s.rigidPairs} 对形状候选 · ${s.rigidIterations} 轮/子步`] : [],
-      "ZIP 仅含合并用片段。将 animate 按原顺序追加到驱动动画后。默认常开；按需修改 pre_animation 中 v.sp_enabled=1 的右侧，不要给整组调用套条件。"
+      "ZIP 包含完整模型和资源包片段，接入说明见 README.md",
+      ...s.warnings.slice(0, 8),
+      ...s.warnings.length > 8 ? [`另有 ${s.warnings.length - 8} 项警告`] : []
     ];
     return new Promise((resolve) => Blockbench.showMessageBox({
-      title: "导出预检 · 资源包片段",
-      icon: "analytics",
+      title: "导出预检",
+      icon: s.warnings.length ? "warning" : "analytics",
       message: lines.join("\n\n"),
       buttons: ["保存 ZIP", "取消"],
       confirm: 0,
@@ -15870,7 +15992,7 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
   }
   function openPhysicsExportDialog() {
     const project = physicsStore.getCurrentProjectKey(), stats = physicsStore.getStats();
-    const deformable = stats.cloths > 0 || stats.softBodies > 0;
+    const needsRenderer = stats.cloths > 0 || stats.softBodies > 0 || stats.curveChains > 0;
     const error2 = (e) => Blockbench.showMessageBox({
       title: "导出物理资源包",
       message: e instanceof Error ? e.message : String(e),
@@ -15881,18 +16003,18 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
       title: "导出物理资源包",
       icon: "archive",
       width: 560,
-      buttons: ["预检片段", "取消"],
+      buttons: ["导出预检", "取消"],
       confirmIndex: 0,
       cancelIndex: 1,
       form: {
-        ...exportTargetFields(deformable || stats.curveChains > 0),
+        ...exportTargetFields(needsRenderer),
         file_name: { label: "ZIP 文件名", type: "text", value: defaultPhysicsFileName() }
       },
       onConfirm(result) {
         try {
           if (physicsStore.getCurrentProjectKey() !== project) throw new Error("项目已切换，请重新打开导出窗口。");
           const options = exportOptions(result, String(result.file_name ?? ""));
-          validateExportOptions(options, deformable);
+          validateExportOptions(options, needsRenderer);
           const document2 = physicsStore.getDocumentSnapshot();
           void getPackageIOHook().exportPhysicsArchive({
             options,
@@ -15900,8 +16022,7 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
             confirm: async (stats2) => {
               await Promise.resolve();
               return confirmFragments(stats2);
-            },
-            onSaved: showWarnings
+            }
           }).then((res) => {
             if (res.cancelled || res.awaitingSave) return;
             if (!res.success) error2(res.message || "导出失败。");
@@ -16793,7 +16914,7 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
               </select>
             </div>
           </div>
-          <div class="sp_bar" :key="side.key + 'length'" title="端部沿切线保持刚直的长度（模型单位）">
+          <div class="sp_bar" :key="side.key + 'length'" title="端部沿切线保持刚直的长度（模型单位），自适应时随整条曲线链伸缩">
             <label>{{ side.label }}固定长</label><div class="sp_field">
               <input class="dark_bordered" type="number" min="0" step="0.1" :value="curveChain[side.key + 'Endpoint'].fixedLength"
                 @change="editCurveEndpoint(side.key, {fixedLength: Number($event.target.value)})" />
@@ -16831,6 +16952,20 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
           <small v-if="curveError(ref)" class="sp_curve_error" :title="curveError(ref)">{{ curveError(ref) }}</small>
           <button class="sp_inline_btn" title="重命名参考姿态" @click="renameCurve(ref)"><i class="material-icons">edit</i></button>
           <button class="sp_inline_btn" title="删除参考姿态" @click="deleteCurve(ref.id)"><i class="material-icons">delete</i></button>
+        </div>
+        <div class="sp_bar" title="自适应时，整条曲线链随两端距离伸缩，各段仍按参考姿态解算">
+          <label>长度模式</label><div class="sp_field">
+            <select class="bb_select_native" :value="curveChain.lengthMode" @change="editCurve({lengthMode: $event.target.value})">
+              <option value="fixed">固定</option><option value="adaptive">自适应</option>
+            </select>
+          </div>
+        </div>
+        <div class="sp_bar" v-if="curveChain.lengthMode === 'adaptive' && curveChain.references.length === 2"
+          title="从 0 到展开距离，对应两端由近到远的两个参考姿态。单位为模型单位，0 为自动">
+          <label>展开距离</label><div class="sp_field">
+            <input class="dark_bordered" type="number" min="0" max="1000000" step="1" :value="curveChain.extensionDistance"
+              @change="editCurve({extensionDistance: Number($event.target.value)})" />
+          </div>
         </div>
         <div class="sp_bar" title="越高越贴近参考曲线造型，越低越顺应端点拉直">
           <label>形状保持</label><div class="sp_field sp_range_row">
@@ -17510,15 +17645,7 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
         curveWarning() {
           void this.ui.revision;
           const d = getPhysicsPreviewHook().getCurveChainDiagnostics?.().find((d2) => d2.groupUuid === this.ui.selectedGroupUuid);
-          if (!d || !(d.unreachable || d.extremeFlip || d.degenerateReferences || d.unsupportedScale || d.warnings.length)) return "";
-          return [
-            ...d.unreachable ? ["接口不可达"] : [],
-            ...d.extremeFlip ? ["方向翻转"] : [],
-            ...d.degenerateReferences ? ["参考退化"] : [],
-            ...d.unsupportedScale ? ["不支持当前缩放"] : [],
-            ...d.warnings,
-            `残差 ${Math.max(d.lengthResidual, d.endpointResidual).toFixed(3)} / ${Math.max(d.bendResidual, d.sectionResidual).toFixed(1)}°`
-          ].join(" · ");
+          return this.curveChain ? curveChainAdvice(this.curveChain, d).join(" · ") : "";
         },
         selectedGroupConfig() {
           const _rev = this.ui.revision;
@@ -17613,7 +17740,7 @@ ${warnings.slice(0, 8).join("\n")}${warnings.length > 8 ? "\n…请在物理属�
         recordCurve() {
           this.curveAction(() => {
             const result = physicsStore.recordCurveChainReference();
-            if (result.warnings.length) Blockbench.showQuickMessage(result.warnings.slice(0, 2).join("；"), 5e3);
+            if (result.warnings.length) Blockbench.showQuickMessage("接口校准存在偏差，请检查参考姿态", 5e3);
           });
         },
         curveError(ref) {
@@ -20386,11 +20513,11 @@ body.sp_physics_mode .sidebar > .panel_container.folded {
     icon: "science",
     description: "为 Bedrock 版实体提供刚体、布料、软体与曲线链物理模拟",
     about: [
-      "在物理模式中为 **Bedrock 版实体** 配置刚体、布料、软体、曲线链、碰撞与力场，随时间线实时预览，支持烘焙动画、录制 GIF 及导出资源包片段。",
+      "在物理模式中为 **Bedrock 版实体** 配置刚体、布料、软体、曲线链、碰撞与力场，随时间线实时预览，支持烘焙动画、录制 GIF 及导出物理资源包。",
       "",
       "- **物理属性**：选中分组配置刚体、布料、软体、曲线链与碰撞参数。",
       "- **物理对象与世界**：在视口中摆放力场、约束与钉固区域，调整重力与地面。",
-      "- **烘焙与导出**：将模拟结果写入动画、导出 GIF，或生成可合入资源包的 JSON 片段。"
+      "- **烘焙与导出**：将模拟结果写入动画、导出 GIF，或生成完整模型和资源包片段。"
     ].join("\n"),
     version: PLUGIN_VERSION,
     variant: "both",
