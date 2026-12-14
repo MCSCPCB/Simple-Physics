@@ -1,6 +1,6 @@
 {
   "name": "simple-physics",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Simple Physics - Blockbench 基岩版 Molang 物理插件",
   "scripts": {

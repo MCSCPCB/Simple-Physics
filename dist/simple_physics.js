@@ -2425,7 +2425,7 @@ THE SOFTWARE.
   // src/constants.ts
   var PLUGIN_ID = "simple_physics";
   var PLUGIN_NAME = "简易物理";
-  var PLUGIN_VERSION = "0.1.0";
+  var PLUGIN_VERSION = "0.1.1";
   var PHYSICS_MODE_ID = "simple_physics_mode";
   var PHYSICS_SCHEMA_VERSION = 1;
   var SUPPORTED_FORMAT_IDS = ["bedrock"];
