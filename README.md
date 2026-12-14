@@ -8,7 +8,7 @@
 
 支持 Blockbench 5.0 及以上版本，桌面版和网页版均可
 
-下载 [simple_physics.js](dist/simple_physics.js)，在 Blockbench 的 **文件 → 插件** 中选择 **从文件加载插件**
+下载 [simple_physics.js](https://github.com/MCSCPCB/Simple-Physics/releases/latest)，在 Blockbench 的 **文件 → 插件** 中选择 **从文件加载插件**
 
 ## 快速开始
 
