@@ -54,6 +54,7 @@ function fragmentTarget(options: ExportPhysicsOptions, source: Geometry) {
     id,
     definitionPath: `${options.targetKind === 'entity' ? 'entity' : 'attachables'}/simple_physics_${id}.${options.targetKind}.json`,
     animationPath: `animations/simple_physics_${id}.animation.json`,
+    controllerPath: `animation_controllers/simple_physics_${id}.animation_controllers.json`,
     geometryPath: `models/entity/simple_physics_${id}.geo.json`,
     renderPath: `render_controllers/simple_physics_${id}.render_controllers.json`
   };
@@ -80,6 +81,7 @@ function addReadme(files:PackFiles, paths:ReturnType<typeof fragmentTarget>, opt
     '```diff',
     '@@ 原动画文件 → animations @@',
     `+ ${paths.animationPath} → animations 下的全部定义`, '',
+    ...(files.has(paths.controllerPath)?['@@ animation_controllers @@',`+ ${paths.controllerPath}`,'']:[]),
     `@@ ${targetKey(options.targetKind)} → description.geometry @@`,
     `+ "${alias}": ${JSON.stringify(model)}`,
     ...(scripts.pre_animation?['','@@ description @@',`+ "queryable_geometry": "${alias}"`]:[]),
@@ -118,13 +120,15 @@ export function buildPhysicsFragments(scene: PhysicsScene, options: ExportPhysic
   const prefix = `sp_${paths.id.slice(paths.id.lastIndexOf('_') + 1)}_`;
   const program = compilePhysicsScene(scene, paths.id, [], 'sp_', true);
   const animationId = `animation.simple_physics.${paths.id}`;
-  const schedule = runtimeSchedule(scene,program,animationId,prefix);
+  const item=options.targetKind==='attachable'?options.targetIdentifier.trim():undefined;
+  const schedule = runtimeSchedule(scene,program,animationId,prefix,item);
   files.set(paths.definitionPath, jsonBytes({
     [targetKey(options.targetKind)]: { description: {
       animations:schedule.aliases, scripts:schedule.scripts, queryable_geometry: options.geometryAlias.trim()
     } }
   }));
   files.set(paths.animationPath, jsonBytes({animations:schedule.animations}));
+  if(item)files.set(paths.controllerPath, jsonBytes({format_version:'1.10.0',animation_controllers:schedule.controllers}));
   addModel(files,paths,schedule.geometry,options,needsRenderer,formatVersion);
   const bindDiagnostics=scene.curveChains
     ?simulateCurveChainScene(scene.curveChains,curveChainBindPoses(scene.curveChains.geometry)).diagnostics():[];

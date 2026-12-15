@@ -15652,7 +15652,19 @@ THE SOFTWARE.
     }
     return animation;
   }
-  function runtimeSchedule(scene, program, id, prefix) {
+  function equippedItem(item) {
+    const match2 = (slot2) => `q.is_item_name_any('slot.${slot2}','${item}')`;
+    const slots2 = [
+      ["main_hand", "weapon.mainhand"],
+      ["off_hand", "weapon.offhand"],
+      ["head", "armor.head"],
+      ["torso", "armor.chest"]
+    ].map(([context, slot2]) => `c.item_slot=='${context}'&&${match2(slot2)}`);
+    for (const slot2 of ["legs", "feet"])
+      slots2.push(`(c.item_slot==''||c.item_slot=='${slot2}')&&${match2("armor." + slot2)}`);
+    return `q.is_attached&&(${slots2.join("||")})`;
+  }
+  function runtimeSchedule(scene, program, id, prefix, item) {
     const { geometry, visibility } = display(scene);
     const aliases2 = {}, animations = {};
     const animate = [];
@@ -15668,8 +15680,9 @@ THE SOFTWARE.
     };
     const guard = (condition, body) => `(${condition})?{${body}};return 0;`;
     const initialize = [`${rt}seen=0;${valid}=0;${world}=0;${run}=0;${start}=0;${show}=0;`];
+    const equipped = item ? equippedItem(item) : void 0;
     const pre_animation = [
-      `${world}=!q.is_in_ui&&!(v.is_paperdoll??0);${run}=0;${start}=0;${show}=0;`,
+      `${world}=${equipped ? equipped + "&&" : ""}!q.is_in_ui&&!(v.is_paperdoll??0);${run}=0;${start}=0;${show}=0;`,
       `(${world})?{${enabled}=1;};`
     ];
     carrier("prepare", prepare(scene, program.names));
@@ -15702,9 +15715,16 @@ THE SOFTWARE.
     animations[id] = guardedOutput(program.animation());
     call("physics", id, show);
     const scripts = { initialize, pre_animation, animate, should_update_bones_and_effects_offscreen: true };
+    const controllers = {};
+    if (equipped) {
+      const main = `controller.${id}.main`, alias = prefix + "main";
+      aliases2[alias] = main;
+      controllers[main] = { initial_state: "default", states: { default: { animations: animate } } };
+      scripts.animate = [{ [alias]: equipped }];
+    }
     const maxExpression = Math.max(...[...initialize, ...pre_animation, ...Object.values(animations).map((a) => a.anim_time_update ?? "")].map((s) => s.length));
     if (maxExpression >= 64e3) throw new Error(`计算表达式过长（${maxExpression} 字符），请减少物理细分或碰撞体。`);
-    return { geometry, aliases: aliases2, animations, scripts, calls, definitions, maxExpression };
+    return { geometry, aliases: aliases2, animations, controllers, scripts, calls, definitions, maxExpression };
   }
 
   // src/io/archive.ts
@@ -15747,6 +15767,7 @@ THE SOFTWARE.
       id,
       definitionPath: `${options.targetKind === "entity" ? "entity" : "attachables"}/simple_physics_${id}.${options.targetKind}.json`,
       animationPath: `animations/simple_physics_${id}.animation.json`,
+      controllerPath: `animation_controllers/simple_physics_${id}.animation_controllers.json`,
       geometryPath: `models/entity/simple_physics_${id}.geo.json`,
       renderPath: `render_controllers/simple_physics_${id}.render_controllers.json`
     };
@@ -15769,6 +15790,7 @@ THE SOFTWARE.
       "@@ 原动画文件 → animations @@",
       `+ ${paths.animationPath} → animations 下的全部定义`,
       "",
+      ...files.has(paths.controllerPath) ? ["@@ animation_controllers @@", `+ ${paths.controllerPath}`, ""] : [],
       `@@ ${targetKey(options.targetKind)} → description.geometry @@`,
       `+ "${alias}": ${JSON.stringify(model)}`,
       ...scripts.pre_animation ? ["", "@@ description @@", `+ "queryable_geometry": "${alias}"`] : [],
@@ -15808,7 +15830,8 @@ THE SOFTWARE.
     const prefix = `sp_${paths.id.slice(paths.id.lastIndexOf("_") + 1)}_`;
     const program = compilePhysicsScene(scene, paths.id, [], "sp_", true);
     const animationId = `animation.simple_physics.${paths.id}`;
-    const schedule = runtimeSchedule(scene, program, animationId, prefix);
+    const item = options.targetKind === "attachable" ? options.targetIdentifier.trim() : void 0;
+    const schedule = runtimeSchedule(scene, program, animationId, prefix, item);
     files.set(paths.definitionPath, jsonBytes({
       [targetKey(options.targetKind)]: { description: {
         animations: schedule.aliases,
@@ -15817,6 +15840,7 @@ THE SOFTWARE.
       } }
     }));
     files.set(paths.animationPath, jsonBytes({ animations: schedule.animations }));
+    if (item) files.set(paths.controllerPath, jsonBytes({ format_version: "1.10.0", animation_controllers: schedule.controllers }));
     addModel(files, paths, schedule.geometry, options, needsRenderer, formatVersion);
     const bindDiagnostics = scene.curveChains ? simulateCurveChainScene(scene.curveChains, curveChainBindPoses(scene.curveChains.geometry)).diagnostics() : [];
     const liveDiagnostics = previewDiagnostics.filter((d) => scene.curveChains?.chains.some((c) => c.groupUuid === d.groupUuid));

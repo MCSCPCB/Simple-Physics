@@ -146,9 +146,23 @@ function guardedOutput(animation:any) {
   return animation;
 }
 
+// Match the slot of this instance. A second copy in the other hand must not
+// keep the outgoing attachable alive during a swap.
+function equippedItem(item:string) {
+  const match=(slot:string)=>`q.is_item_name_any('slot.${slot}','${item}')`;
+  const slots=[
+    ['main_hand','weapon.mainhand'],['off_hand','weapon.offhand'],
+    ['head','armor.head'],['torso','armor.chest']
+  ].map(([context,slot])=>`c.item_slot=='${context}'&&${match(slot)}`);
+  // Leggings and boots can both arrive with an empty item_slot.
+  for(const slot of ['legs','feet'])
+    slots.push(`(c.item_slot==''||c.item_slot=='${slot}')&&${match('armor.'+slot)}`);
+  return `q.is_attached&&(${slots.join('||')})`;
+}
+
 /** Wrap the final, possibly re-namespaced program. Keep a separate alias for
  * every execution slot, even when many slots share the same carrier. */
-export function runtimeSchedule(scene:PhysicsScene,program:any,id:string,prefix:string) {
+export function runtimeSchedule(scene:PhysicsScene,program:any,id:string,prefix:string,item?:string) {
   const {geometry,visibility}=display(scene);
   const aliases:Record<string,string>={}, animations:Record<string,any>={};
   const animate:Array<string|Record<string,string>>=[];
@@ -164,8 +178,9 @@ export function runtimeSchedule(scene:PhysicsScene,program:any,id:string,prefix:
   };
   const guard=(condition:string,body:string)=>`(${condition})?{${body}};return 0;`;
   const initialize=[`${rt}seen=0;${valid}=0;${world}=0;${run}=0;${start}=0;${show}=0;`];
+  const equipped=item?equippedItem(item):undefined;
   const pre_animation=[
-    `${world}=!q.is_in_ui&&!(v.is_paperdoll??0);${run}=0;${start}=0;${show}=0;`,
+    `${world}=${equipped?equipped+'&&':''}!q.is_in_ui&&!(v.is_paperdoll??0);${run}=0;${start}=0;${show}=0;`,
     `(${world})?{${enabled}=1;};`
   ];
   carrier('prepare',prepare(scene,program.names));
@@ -199,8 +214,17 @@ export function runtimeSchedule(scene:PhysicsScene,program:any,id:string,prefix:
   animations[id]=guardedOutput(program.animation());
   call('physics',id,show);
   const scripts={initialize,pre_animation,animate,should_update_bones_and_effects_offscreen:true};
+  // Only the outer weight is evaluated on an outgoing item. Keep every
+  // solver call in its original slot, including repeated carriers.
+  const controllers:Record<string,unknown>={};
+  if(equipped){
+    const main=`controller.${id}.main`,alias=prefix+'main';
+    aliases[alias]=main;
+    controllers[main]={initial_state:'default',states:{default:{animations:animate}}};
+    scripts.animate=[{[alias]:equipped}];
+  }
   const maxExpression=Math.max(...[...initialize,...pre_animation,...Object.values(animations)
     .map(a=>a.anim_time_update??'')].map(s=>s.length));
   if(maxExpression>=64000)throw new Error(`计算表达式过长（${maxExpression} 字符），请减少物理细分或碰撞体。`);
-  return {geometry,aliases,animations,scripts,calls,definitions,maxExpression};
+  return {geometry,aliases,animations,controllers,scripts,calls,definitions,maxExpression};
 }
