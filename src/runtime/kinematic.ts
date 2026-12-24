@@ -32,7 +32,9 @@ export function kinematicProgram(rig:any) {
       ])
     ];
     const stepNodes=[
-      A('t.kfraction','1/math.max(1,v.steps-v.kin_step)'),
+      // The live pose is alpha * dt ahead of the last complete tick. Reaching
+      // it early alternates the velocity of a uniformly moving constraint.
+      A('t.kfraction','1/math.max(1,v.steps-v.kin_step+v.alpha)'),
       xyz.map(a=>[
         A(`${b}v${a}`,`(${target}${a}-${b}${a})*t.kfraction/${dt}`),
         A(`${b}${a}`,`${b}${a}+${b}v${a}*${dt}`)

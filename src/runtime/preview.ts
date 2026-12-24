@@ -4,6 +4,7 @@ import { physicsStore } from '../state/store';
 import { currentScene } from './blockbench';
 import { isDeformable, isQuasiStaticOnly, simulatePhysicsScene, type PhysicsScene } from './scene';
 import { DeformableMesh } from './deformable-preview';
+import { displayTiles } from './deformable-geometry';
 import { CurveChainMesh } from './curve-chain-preview';
 import { capturePose, applyTransforms } from './ragdoll/preview/transforms.js';
 import { PhysicsViewport } from './viewport';
@@ -444,7 +445,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     return {...bakeSamples(scene.geometry,[{time:0,bones}],{duration:0,fps:60,positionError:0,rotationError:0,scaleError:0,loop:false}),
       diagnostics:this.state.simulation.diagnostics?.() ?? [],
       sourceGeometry:isDeformable(scene)?scene.sourceGeometry:scene.curveChains?.sourceGeometry??scene.geometry,
-      cubeSources:isDeformable(scene)?Object.fromEntries(scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
+      cubeSources:isDeformable(scene)?Object.fromEntries(displayTiles(scene).filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
       physicsBones:this.state.simulation.transforms().map((b:any)=>b.bone)};
   }
   referencePoints(groupUuid:string){
@@ -465,7 +466,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
     const previousTime=state.animationTime,project=state.project;
     const frames=Math.round(options.duration*60),stride=60/options.fps,samples:BakeSample[]=[];
     const diagnostics:import('../types/physics').CurveChainDiagnostics[]=[];
-    const boneCount=state.groups.length+(isDeformable(state.scene)?state.scene.tiles.length*3:0)+(state.curveMeshes?.groups.length??0);
+    const boneCount=state.groups.length+(isDeformable(state.scene)?displayTiles(state.scene).length*3:0)+(state.curveMeshes?.groups.length??0);
     try{
       if((Math.ceil(frames/stride)+1)*boneCount*3>200000)throw new Error('烘焙超过 20 万个通道样本，请降低帧率、缩短片段或减少细分。');
       state.animationTime=0;this.sampleAnimation();
@@ -490,7 +491,7 @@ export class PhysicsPreview implements IPhysicsPreviewHook {
       }
       return {...bakeSamples(state.scene.geometry,samples,options),diagnostics,
         sourceGeometry:isDeformable(state.scene)?state.scene.sourceGeometry:state.scene.curveChains?.sourceGeometry??state.scene.geometry,
-        cubeSources:isDeformable(state.scene)?Object.fromEntries(state.scene.tiles.filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
+        cubeSources:isDeformable(state.scene)?Object.fromEntries(displayTiles(state.scene).filter(t=>t.source).map(t=>[t.bones[t.bones.length-1],t.source!])):undefined,
         physicsBones:simulation.transforms().map((b:any)=>b.bone)};
     }finally{
       this.baking=false;Blockbench.setProgress(0);

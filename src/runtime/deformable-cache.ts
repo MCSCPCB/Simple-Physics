@@ -9,6 +9,48 @@ import { A, If, Loop, axes, choose, dispatch } from './ragdoll/core/expression.m
  */
 type WatchPoint={position:string[];radius:string};
 
+/** A small connected surface usually occupies a handful of air cells. Prove
+ * that the complete point/support range is empty before dispatching contacts.
+ * A solid cell or a wide range falls through to the original ordered probes.
+ * This is a per-iteration broad phase, NOT a persistent terrain assumption. */
+export function airBounds(ids:number[],radius:string,owner:number,solid:string,expand:any=[]) {
+  const xyz=axes as string[],prefix=`v.dair${owner}_`;
+  const bound=(a:string,op:string,list:number[]):string=>{
+    if(list.length===1)return `v.dp${list[0]}${a}`;
+    const n=list.length>>1;
+    return `math.${op}(${bound(a,op,list.slice(0,n))},${bound(a,op,list.slice(n))})`;
+  };
+  const sample=frameTerrainCache(solid);
+  return {clear:prefix+'clear',check:prefix+'check',probe:[
+    xyz.map(a=>[
+      A(`t.low${a}`,bound(a,'min',ids)),A(`t.high${a}`,bound(a,'max',ids))
+    ]),
+    expand,
+    xyz.map(a=>[
+      A(`t.low${a}`,`math.floor((t.low${a}${a==='y'?`-(${radius})-0.0001`:''})/v.dunits+v.dbase${a})`),
+      A(`t.high${a}`,`math.floor(t.high${a}/v.dunits+v.dbase${a})`)
+    ]),
+    If(`!${prefix}clear||`+xyz.map(a=>`t.low${a}<${prefix}low${a}||t.high${a}>${prefix}high${a}`).join('||'),[
+      A(`${prefix}clear`,0),
+      If(xyz.map(a=>`t.high${a}-t.low${a}<=1`).join('&&'),[
+        A('t.blockx','t.lowx'),A('t.solid',0),
+        Loop('t.highx-t.lowx+1',[
+          A('t.blockz','t.lowz'),
+          Loop('t.highz-t.lowz+1',[
+            A('t.blocky','t.lowy'),
+            Loop('t.highy-t.lowy+1',[If('!t.solid',sample),A('t.blocky','t.blocky+1')]),
+            A('t.blockz','t.blockz+1')
+          ]),A('t.blockx','t.blockx+1')
+        ]),
+        If('!t.solid',[
+          A(`${prefix}clear`,1),
+          xyz.map(a=>[A(`${prefix}low${a}`,`t.low${a}`),A(`${prefix}high${a}`,`t.high${a}`)])
+        ])
+      ])
+    ])
+  ]};
+}
+
 /** Direct-mapped cache of exact integer block coordinates, valid for one
  * rendered frame only. Collisions in the hash replace a slot, never a result.
  * Like ClothPhysics's environment samples, reuse queries while solving; test

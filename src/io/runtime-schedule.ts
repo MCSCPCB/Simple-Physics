@@ -1,5 +1,6 @@
 import { A, If, axes, copy, dot, emit } from '../runtime/ragdoll/core/expression.mjs';
 import { isDeformable, type PhysicsScene } from '../runtime/scene';
+import { displayTiles } from '../runtime/deformable-geometry';
 import type { Geometry } from '../runtime/rigid';
 import { fxPlan } from '../runtime/fx';
 import type { PhysicsWorldConfig } from '../types/physics';
@@ -120,7 +121,7 @@ function display(scene:PhysicsScene) {
     taken.add(name);
     return name;
   };
-  const mesh=helper(),roots=new Set(scene.tiles.map(t=>t.bones[0]));
+  const mesh=helper(),roots=new Set(displayTiles(scene).map(t=>t.bones[0]));
   const bones:Geometry['bones']=[{name:mesh,pivot:[0,0,0]},
     ...scene.geometry.bones.map(b=>roots.has(b.name)?{...b,parent:mesh}:b)];
   const visibility:Record<string,{scale:string}>={[mesh]:{scale:show}};

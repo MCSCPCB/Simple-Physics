@@ -85,6 +85,20 @@ export function stitchCloth(scene:DeformableScene, owner:number, panels:ClothPan
   const damping=Math.max(c.damping.tension,c.damping.compression,5);
   const pair=(a:string,b:string)=>a<b?`${a}/${b}`:`${b}/${a}`;
   const used=new Set(seams.map(s=>pair(s.a,s.b)));
+  // A welded grid edge should bend like an interior grid line. Connect the
+  // first rows on either side, using the authored rest shape (including folds).
+  // Do not bridge offset overlaps or invent a neighbour at a T-junction.
+  function bend(a:Boundary,b:Boundary,point:number,other:number) {
+    if(!c.stiffness.bending&&!c.damping.bending)return;
+    const ia=a.grid[1][a.grid[0].indexOf(point)],ib=b.grid[1][b.grid[0].indexOf(other)];
+    if(ia===undefined||ib===undefined)return;
+    const x=scene.points[ia],y=scene.points[ib];
+    const length=Math.hypot(...sub(x.rest,y.rest))*(1-c.shrinkFactor);
+    if(length<eps)return;
+    const k=c.stiffness.bending*(x.stiffness+y.stiffness)/2;
+    const d=c.damping.bending*(x.damping+y.damping)/2;
+    scene.seamBends.push({owner,a:ia,b:ib,length,pull:k,push:k,damping:d,compressionDamping:d});
+  }
   function bind(a:Boundary,b:Boundary,overlap:boolean) {
     for(const point of a.grid[0]){
       const targets=sample(b,positions[point],overlap);
@@ -93,8 +107,10 @@ export function stitchCloth(scene:DeformableScene, owner:number, panels:ClothPan
         const other=targets[0].id,key=pair(scene.points[point].key,scene.points[other].key);
         if(used.has(key))continue;
         used.add(key);
-        scene.links.push({owner,a:point,b:other,autoStitch:true,length:0,pull:stiffness,push:stiffness,
+        scene.links.push({owner,a:point,b:other,autoStitch:true,folded:Math.abs(dot(a.inward,b.inward))<eps,
+          length:0,pull:stiffness,push:stiffness,
           damping,compressionDamping:damping});
+        if(!overlap)bend(a,b,point,other);
       }else{
         scene.stitches.push({owner,point,targets,stiffness});
       }
@@ -110,6 +126,56 @@ export function stitchCloth(scene:DeformableScene, owner:number, panels:ClothPan
       bind(b,a,hit.overlap);
     }
   }
+}
+
+/** Compile exact shared vertices without changing authored point keys, pin
+ * painting or the helper mesh. Duplicate samples are display-only aliases;
+ * a joined edge behaves like the interior of a single cloth grid. */
+export function weldCloth(scene:DeformableScene):DeformableScene {
+  // A fixed corner where two panels meet identifies a folded garment. Leave
+  // ordinary flat sheets, overlapping panels and loose seams on springs.
+  const folded=new Set<number>();
+  for(const {owner,folded:corner,a,b} of scene.links){
+    if(!corner)continue;
+    const p=scene.points[a],q=scene.points[b];
+    if(p.top&&q.top&&p.pin===1&&q.pin===1&&p.bone===q.bone&&!p.attachment&&!q.attachment&&
+       Math.hypot(...sub(p.rest,q.rest))<=eps)folded.add(owner);
+  }
+  if(!folded.size)return scene;
+  const parent=scene.points.map((_,i)=>i);
+  const root=(i:number):number=>parent[i]===i?i:parent[i]=root(parent[i]);
+  let changed=false;
+  for(const link of scene.links){
+    if(!link.autoStitch||!folded.has(link.owner))continue;
+    const a=root(link.a),b=root(link.b),p=scene.points[a],q=scene.points[b];
+    if(a===b||p.attachment||q.attachment||p.bone!==q.bone||p.pin!==q.pin||
+       p.mass!==q.mass||p.radius!==q.radius||p.stiffness!==q.stiffness||p.damping!==q.damping||
+       Math.hypot(...sub(p.rest,q.rest))>eps)continue;
+    parent[b]=a;changed=true;
+  }
+  if(!changed)return scene;
+  const remap=({a,b,...link}:DeformableScene['links'][number])=>({...link,a:root(a),b:root(b)});
+  // Two source borders become a single grid edge. A spring duplicated
+  // by that weld should neither stiffen the crease nor run twice per
+  // iteration. Keep manual seams and distinct material settings intact.
+  const unique=(links:DeformableScene['links'],bends=false)=>{
+    const seen=new Set<string>();
+    return links.map(remap).filter(l=>{
+      if(l.a===l.b)return false;
+      if(!folded.has(l.owner)||(!bends&&!l.structural))return true;
+      const key=[Math.min(l.a,l.b),Math.max(l.a,l.b),l.length,l.pull,l.push,l.damping,l.compressionDamping].join(':');
+      if(seen.has(key))return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  return {...scene,
+    points:scene.points.map((p,i)=>root(i)===i?p:{...p,passive:true,attachment:{ids:[root(i)],weights:[1]}}),
+    links:unique(scene.links),
+    seamBends:unique(scene.seamBends,true),
+    stitches:scene.stitches.map(s=>({...s,point:root(s.point),targets:s.targets.map(t=>({...t,id:root(t.id)}))})),
+    tiles:scene.tiles.map(t=>({...t,ids:t.ids.map(root)}))
+  };
 }
 
 /** Check paths to pins once, when building the scene. Removing each possible

@@ -10,6 +10,13 @@ function pages<T>(items:T[],size:number) {
 }
 const reduceBounds=(values:string[],fn:string):string=>values.length===1?values[0]:
   `math.${fn}(${reduceBounds(values.slice(0,Math.ceil(values.length/2)),fn)},${reduceBounds(values.slice(Math.ceil(values.length/2)),fn)})`;
+function affineOvershoot(tiles:Tile[]) {
+  return Math.max(0,...tiles.flatMap(tile=>corners.map(c=>{
+    const u=(tile.cube.origin[0]+(c%2?tile.cube.size[0]:0)-tile.pivot[0])/tile.width;
+    const v=(tile.cube.origin[1]+(c<2?tile.cube.size[1]:0)-tile.pivot[1])/tile.height;
+    return [.25-.5*u+.5*v,.25+.5*u+.5*v,.25-.5*u-.5*v,.25+.5*u-.5*v].reduce((s,w)=>s+Math.max(0,-w),0);
+  })));
+}
 
 /** Conservative owner bounds pay off when several obstacles share an owner.
  * Affine fitted corners can exceed their four particles: include their negative
@@ -20,11 +27,7 @@ function ownerBounds(scene:DeformableScene,owner:number,boxes:number[],boneIndex
   const ids=scene.points.flatMap((p,i)=>p.owner===owner?[i]:[]);
   const scale=`v.dfs${boneIndex.get(scene.owners[owner].bone)}`;
   const radius=Math.max(...ids.map(i=>scene.points[i].radius),...(tiles??[]).map(t=>Math.abs(t.cube.size[2])/2));
-  const overshoot=Math.max(0,...(tiles??[]).flatMap(tile=>corners.map(c=>{
-    const u=(tile.cube.origin[0]+(c%2?tile.cube.size[0]:0)-tile.pivot[0])/tile.width;
-    const v=(tile.cube.origin[1]+(c<2?tile.cube.size[1]:0)-tile.pivot[1])/tile.height;
-    return [.25-.5*u+.5*v,.25+.5*u+.5*v,.25-.5*u-.5*v,.25+.5*u-.5*v].reduce((s,w)=>s+Math.max(0,-w),0);
-  })));
+  const overshoot=affineOvershoot(tiles??[]);
   const flag=(j:number)=>`t.ownerNear${j}`;
   return {flag,nodes:[
     A('t.ownerBoundsValid',1),
@@ -213,18 +216,147 @@ export function attachedSurfaceProgram(scene:DeformableScene,boneIndex:Map<strin
       A(`v.dtouch${i}`,1),A(`v.dfriction${i}`,box.friction),A(`v.ddamping${i}`,box.damping),A(`v.drestitution${i}`,0),
       A(`v.dincoming${i}`,xyz.map(a=>`v.dv${i}${a}*v.dcontact${i}${a}`).join('+'))
     ]));
-    return {nodes:[A(fallback,0),If(`!v.dfh${boneIndex.get(box.bone)}`,[
+    const plane=planarContact(scene,boneIndex,mass,oi,j,k,sign,boxes,ids,tiles,edgeGroups);
+    return {plane,nodes:[A(fallback,0),If(`!v.dfh${boneIndex.get(box.bone)}`,[
       prepare,checkPins,edges,patches,save,slab
     ])],fallback,pending,collider:j,axis:k,sign,normalMin,exclusive:boxes.length===1};
   });
 }
 
+// A strip pinned flush to a box commonly meets several adjacent, coplanar
+// faces. In that case solve just the outward scalar; the two tangent
+// coordinates are invariant. Use the *live* box frames, not the bind pose.
+// No point is written until the test succeeds. A protruding obstacle, a
+// deep fold or a different material goes through the ordinary box kernels.
+function planarContact(scene:DeformableScene,bones:Map<string,number>,mass:(number|string)[],
+  owner:number,box:number,axis:number,sign:number,boxes:number[],ids:number[],tiles:Tile[],
+  edges:{free:Set<number>;pins:Set<number>;radius:string}[]) {
+  const root=scene.colliders[box],free=ids.filter(i=>mass[i]!==0);
+  const radius=scene.points[ids[0]].radius;
+  if(free.length<6||!edges.length||!radius||ids.length>64||boxes.length>8||
+    tiles.some(t=>t.split||Math.abs(t.cube.size[2])/2>radius)||
+    ids.some(i=>scene.points[i].radius!==radius||mass[i]&&mass[i]!==mass[free[0]])||
+    boxes.some(j=>['capsule','sphere'].includes(scene.colliders[j].kind??'')))return;
+  const [u,v]=[0,1,2].filter(i=>i!==axis);
+  const a=xyz[axis],x=xyz[u],y=xyz[v],base=`v.dplane${owner}_`;
+  const live=(j:number)=>`!v.dfh${bones.get(scene.colliders[j].bone)}`;
+  const scale=`v.dfs${bones.get(scene.owners[owner].bone)}`;
+  const coord=(r:number,k:number)=>`v.dcr${box}${r}${k}`;
+  const project=(fn:(a:string)=>string,k:number)=>xyz.map((a,r)=>`(${fn(a)}-v.dct${box}${a})*${coord(r,k)}`).join('+');
+  const tangent=(i:number,k:number)=>project(a=>`v.dp${i}${a}`,k);
+  const normal=(i:number)=>`${base}n${i}`,saved=(i:number)=>`${base}p${i}`;
+  const ok=base+'ok',obstacle=base+'obstacle',pad=base+'pad',front=base+'face';
+  const lo=base+'lo',hi=base+'hi',side=base+'side',eps=`0.00001*${scale}`;
+  const columns=boxes.filter(j=>j!==box).map(j=>{
+    const c=scene.colliders[j],center=(k:number)=>project(a=>`v.dct${j}${a}`,k);
+    const extent=xyz.map((k,d)=>`math.abs(${xyz.map((_,r)=>`${coord(r,axis)}*v.dcr${j}${r}${d}`).join('+')})*(v.dch${j}${k}+${pad})`).join('+');
+    // Only union rectangular faces with matching extents along the second
+    // tangent and a connected interval on the first. A distant coplanar box
+    // must not create an invisible wall across the intervening gap.
+    const compatible=c.friction===root.friction&&c.damping===root.damping;
+    const flush=compatible?[
+      `math.abs(t.faceDepth)<${eps}`,
+      ...xyz.flatMap((_,r)=>[axis,v].map(d=>`math.abs(${coord(r,d)}-v.dcr${j}${r}${d})<0.0000001`)),
+      `math.abs(${center(v)})+math.abs(v.dch${j}${y}-v.dch${box}${y})<${eps}`,
+      `t.faceX-v.dch${j}${x}<=${hi}+${eps}`,`t.faceX+v.dch${j}${x}>=${lo}-${eps}`
+    ].join('&&'):'0';
+    return If(live(j),[
+      A('t.faceDepth',`(${center(axis)})*${sign}+${extent}-${front}`),
+      compatible?A('t.faceX',center(u)):[],
+      If(flush,[A(lo,`math.min(${lo},t.faceX-v.dch${j}${x})`),A(hi,`math.max(${hi},t.faceX+v.dch${j}${x})`)],
+        A(obstacle,`math.max(${obstacle},t.faceDepth)`))
+    ]);
+  });
+  const setup=[A(pad,`${number(radius)}*${scale}`),A(front,`v.dch${box}${a}+${pad}`),
+    A(lo,`-v.dch${box}${x}`),A(hi,`v.dch${box}${x}`),A(side,`v.dch${box}${y}+${pad}`),
+    A(obstacle,-1e10),columns,A(lo,`${lo}-${pad}`),A(hi,`${hi}+${pad}`)];
+  const edgeTiles=new Set<Tile>();
+  for(const t of tiles){
+    const pins=t.ids.filter(i=>!mass[i]).length;
+    if(!pins)continue;
+    if(pins!==2)return;
+    if(!edges.some(g=>t.ids.every(i=>mass[i]?g.free.has(i):g.pins.has(i))))return;
+    edgeTiles.add(t);
+  }
+  const outside=(i:number)=>[
+    A('t.faceX',tangent(i,u)),
+    If(`t.faceX>${lo}&&t.faceX<${hi}&&math.abs(${tangent(i,v)})<${side}`,
+      If(`${normal(i)}< -${pad}*2`,A(ok,0),A(normal(i),0)))
+  ];
+  // Minimum of the actual fitted rectangle on an axis, including authored
+  // UV overlap. Do not test the particle AABB as a proxy for this rectangle.
+  const range=(tile:Tile,val:(i:number)=>string)=>{
+    const [a,b,c,d]=tile.ids.map(val);
+    const center=[tile.width,tile.height].map((s,i)=>number((tile.cube.origin[i]+tile.cube.size[i]/2-tile.pivot[i])/s));
+    const size=[tile.width,tile.height].map((s,i)=>number(tile.cube.size[i]/(2*s)));
+    return [
+      A('t.faceU',`(${b}-${a}+${d}-${c})*.5`),A('t.faceV',`(${a}-${c}+${b}-${d})*.5`),
+      A('t.faceC',`(${a}+${b}+${c}+${d})*.25`+center.map((n,k)=>n==='0'?'':`+t.face${k?'V':'U'}*${n}`).join('')),
+      A('t.faceR',`math.abs(t.faceU)*${size[0]}+math.abs(t.faceV)*${size[1]}`)
+    ];
+  };
+  const patches=tiles.filter(t=>!edgeTiles.has(t)).map(t=>{
+    const span=(k:number)=>[t.ids.map(i=>A(`t.faceT${i}`,tangent(i,k))),range(t,i=>`t.faceT${i}`)];
+    return [range(t,normal),A('t.faceGap','t.faceR-t.faceC'),
+      If(`t.faceGap>${eps}`,[
+        span(v),If(`math.abs(t.faceC)<${side}+t.faceR`,[
+          span(u),If(`t.faceC-t.faceR<${hi}&&t.faceC+t.faceR>${lo}`,
+            If(`t.faceGap>2*${pad}`,A(ok,0),
+              t.ids.map(i=>A(normal(i),`${normal(i)}+t.faceGap+${eps}`))))
+        ])
+      ])];
+  });
+  const edge=edges.map(g=>{
+    const moving=[...g.free],pins=[...g.pins];
+    return If(pins.map(i=>`math.abs(${normal(i)})<${eps}`).concat(
+      moving.map(i=>`${normal(i)}> -2*${pad}`)).join('&&'),[
+      A('t.faceEdge',`math.max((${moving.map(normal).join('+')})/${moving.length},${eps})`),
+      moving.map(i=>A(normal(i),'t.faceEdge'))
+    ],A(ok,0));
+  });
+  // Negative affine weights can extend past any individual particle. Bound
+  // this excess for the *final* state before rejecting non-coplanar boxes.
+  const excess=affineOvershoot(tiles);
+  const check=columns.length?[
+    A('t.faceMin',reduceBounds(ids.map(normal),'min')),
+    If(`${obstacle}>t.faceMin-(${number(excess)})*(${reduceBounds(ids.map(normal),'max')}-t.faceMin)`,[
+      If(`${obstacle}>t.faceMin+${eps}`,A(ok,0),
+        tiles.map(t=>[range(t,normal),If(`t.faceC-t.faceR<${obstacle}-${eps}`,A(ok,0))]))
+    ])
+  ]:[];
+  // Expand the terrain probe by the proposed corrections before committing
+  // them. A projection across a block boundary must not bypass the block.
+  const moved=(i:number)=>`${normal(i)}!=${saved(i)}`;
+  const target=(i:number,k:string)=>`${base}target${i}${k}`;
+  const expand=If(ok,free.map(i=>If(moved(i),[
+    A('t.facePush',`(${normal(i)}-${saved(i)})*${sign}`),
+    xyz.map((k,r)=>[
+      A(target(i,k),`v.dp${i}${k}+t.facePush*${coord(r,axis)}`),
+      A(`t.low${k}`,`math.min(t.low${k},${target(i,k)})`),
+      A(`t.high${k}`,`math.max(t.high${k},${target(i,k)})`)
+    ])
+  ])));
+  const commit=free.map(i=>If(moved(i),[
+    xyz.map((k,r)=>[A(`v.dp${i}${k}`,target(i,k)),
+      A(`v.dcontact${i}${k}`,`${coord(r,axis)}*${sign}`)]),
+    A(`v.dtouch${i}`,1),A(`v.dfriction${i}`,root.friction),A(`v.ddamping${i}`,root.damping),A(`v.drestitution${i}`,0),
+    A(`v.dincoming${i}`,xyz.map(k=>`v.dv${i}${k}*v.dcontact${i}${k}`).join('+'))
+  ]));
+  return {setup,ok,expand,commit,nodes:[
+    A(ok,`${live(box)}&&${obstacle}<=${eps}`),If(ok,[
+      ids.map(i=>A(normal(i),`(${tangent(i,axis)})*${sign}-${front}`)),
+      free.map(i=>[A(saved(i),normal(i)),If(`${normal(i)}<0`,outside(i))]),
+      patches,edge,check
+    ])
+  ]};
+}
+
 /** Same point projection as before, dispatched through one scalar kernel per
  * flexible owner instead of emitting particle × collider copies of it. */
-export function pointCollisionProgram(scene:DeformableScene,boneIndex:Map<string,number>,mass:Array<string|number>,inlineBoxes:boolean[]=[]){
+export function pointCollisionProgram(scene:DeformableScene,boneIndex:Map<string,number>,mass:Array<string|number>,inlineBoxes:boolean[]=[],bound:(Set<number>|undefined)[]=[]){
   return scene.owners.map((owner,ownerIndex)=>{
     const points=scene.points.flatMap((p,i)=>p.owner===ownerIndex&&mass[i]!==0?[i]:[]);
-    const boxes=scene.colliders.flatMap((_,i)=>interactsWithCollider(scene,ownerIndex,i)?[i]:[]);
+    const boxes=scene.colliders.flatMap((_,i)=>!bound[ownerIndex]?.has(i)&&interactsWithCollider(scene,ownerIndex,i)?[i]:[]);
     if(!points.length||!boxes.length)return [];
     const broad=ownerBounds(scene,ownerIndex,boxes,boneIndex);
     const scale=`v.dfs${boneIndex.get(owner.bone)}`,limit=owner.config.interactions.maxCorrection;
@@ -383,10 +515,10 @@ export function pointCollisionProgram(scene:DeformableScene,boneIndex:Map<string
  * All topology dispatch is scalar Molang; one narrow-phase kernel per owner.
  */
 export function surfaceCollisionProgram(scene:DeformableScene,boneIndex:Map<string,number>,mass:Array<string|number>,
-  attached?:ReturnType<typeof attachedSurfaceProgram>) {
+  attached?:ReturnType<typeof attachedSurfaceProgram>,bound:(Set<number>|undefined)[]=[]) {
   return scene.owners.map((owner,ownerIndex)=>{
     const tiles=scene.tiles.filter(tile=>tile.owner===ownerIndex&&tile.ids.some(id=>mass[id]!==0));
-    const boxes=scene.colliders.flatMap((c,i)=>c.kind!=='sphere'&&c.kind!=='capsule'&&interactsWithCollider(scene,ownerIndex,i)?[i]:[]);
+    const boxes=scene.colliders.flatMap((c,i)=>!bound[ownerIndex]?.has(i)&&c.kind!=='sphere'&&c.kind!=='capsule'&&interactsWithCollider(scene,ownerIndex,i)?[i]:[]);
     if(!tiles.length||!boxes.length)return [];
     const support=attached?.[ownerIndex],pending=support?.pending;
     const broad=ownerBounds(scene,ownerIndex,boxes,boneIndex,tiles);

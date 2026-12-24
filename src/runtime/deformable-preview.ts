@@ -1,5 +1,25 @@
-import type { DeformableScene } from './deformable-geometry';
+import { displayTiles, type DeformableScene } from './deformable-geometry';
 import { isSourceCube } from './baked-geometry';
+
+// A diagonal chart has many short rectangles but only two possible
+// materials. Batch their front/back faces into one mesh, two draw groups.
+function stripGeometry(pieces:any[],pivot:number[]) {
+  const geometry=new THREE.BufferGeometry(),positions:number[]=[],normals:number[]=[],indices:number[]=[];
+  for(const sign of [1,-1])for(const {origin,size} of pieces){
+    const start=positions.length/3;
+    for(const k of [0,1,2,3]){
+      positions.push(pivot[0]-origin[0]-(sign>0?1-k%2:k%2)*size[0],
+        origin[1]+(k<2?size[1]:0)-pivot[1],origin[2]+(sign>0?size[2]:0)-pivot[2]);
+      normals.push(0,0,sign);
+    }
+    for(const j of [0,2,1,2,3,1])indices.push(start+j);
+  }
+  geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(positions),3));
+  geometry.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(normals),3));
+  geometry.setAttribute('uv',new THREE.BufferAttribute(new Float32Array(pieces.length*16),2));
+  geometry.setIndex(indices);
+  return geometry;
+}
 
 /** Render-only helpers. Never constructs Group/Cube or touches Project.elements. */
 export class DeformableMesh {
@@ -21,7 +41,7 @@ export class DeformableMesh {
       // Bedrock's codec emits direct exportable Cube children in this order.
       return [b.name,group?.children.filter(child=>child instanceof Cube&&(child.export!==false||isSourceCube(child))) as Cube[]??[]];
     }));
-    for(const tile of scene.tiles) {
+    for(const tile of displayTiles(scene)) {
       let parent:THREE.Object3D=this.container;
       tile.bones.forEach((name,i)=>{
         const mesh:any=new THREE.Group();
@@ -31,13 +51,15 @@ export class DeformableMesh {
         mesh.position.copy(mesh.fix_position);mesh.rotation.copy(mesh.fix_rotation);
         parent.add(mesh);parent=mesh;this.groups.push({name,mesh});
       });
-      const geometry=new THREE.BoxGeometry(...tile.cube.size as [number,number,number]);
-      geometry.setAttribute('highlight',new THREE.BufferAttribute(new Uint8Array(24),1));
+      const {cube,pieces}=tile,count=pieces.length;
+      const geometry=tile.split?stripGeometry(pieces,tile.pivot):new THREE.BoxGeometry(...cube.size as [number,number,number]);
+      geometry.setAttribute('highlight',new THREE.BufferAttribute(new Uint8Array(geometry.getAttribute('position').count),1));
       geometry.clearGroups();
       const uv=geometry.getAttribute('uv') as THREE.BufferAttribute;
       const indices:number[]=[],materials:THREE.Material[]=[];
-      ['east','west','up','down','south','north'].forEach((name,i)=>{
-        const face=tile.cube.uv[name];if(!face)return;
+      const faces=tile.split?['south','north']:['east','west','up','down','south','north'];
+      faces.forEach((name,i)=>{
+        if(!pieces[0].uv[name])return;
         const source=tile.source,native=source?cubes.get(source.bone)?.[source.cube]:undefined;
         const nativeFace=native?.faces[source?.faces[name] as keyof Cube['faces']];
         if(nativeFace?.texture===null)return;
@@ -45,21 +67,25 @@ export class DeformableMesh {
         const material=texture?.getMaterial()??(this.fallback??=new THREE.MeshLambertMaterial({color:0xaec9dc,side:THREE.DoubleSide}));
         let materialIndex=materials.indexOf(material);
         if(materialIndex<0){materialIndex=materials.length;materials.push(material);}
-        geometry.addGroup(indices.length,6,materialIndex);
+        geometry.addGroup(indices.length,6*count,materialIndex);
         // Match Blockbench updateFaces: omit unused faces from the actual
         // index buffer. Groups alone do not mask single-material draws.
         const original=geometry.getIndex()!;
-        for(let j=0;j<6;j++)indices.push(original.getX(i*6+j));
+        for(let j=0;j<6*count;j++)indices.push(original.getX(i*6*count+j));
         const perTexture=typeof Format!=='undefined'&&Format.per_texture_uv_size;
         const width=perTexture&&texture?texture.getUVWidth():scene.geometry.description.texture_width??64;
         const height=perTexture&&texture?texture.getUVHeight():scene.geometry.description.texture_height??64;
-        let [u,v]=face.uv,[w,h]=face.uv_size;
-        if(name==='up'||name==='down'){u+=w;v+=h;w=-w;h=-h;}
-        let coords=[[u/width,1-v/height],[(u+w)/width,1-v/height],[u/width,1-(v+h)/height],[(u+w)/width,1-(v+h)/height]];
-        for(let rotation=face.uv_rotation??0;rotation>0;rotation-=90)coords=[coords[2],coords[0],coords[3],coords[1]];
+        const coords=pieces.flatMap(piece=>{
+          const face=piece.uv[name];
+          let [u,v]=face.uv,[w,h]=face.uv_size;
+          if(name==='up'||name==='down'){u+=w;v+=h;w=-w;h=-h;}
+          let corners=[[u/width,1-v/height],[(u+w)/width,1-v/height],[u/width,1-(v+h)/height],[(u+w)/width,1-(v+h)/height]];
+          for(let rotation=face.uv_rotation??0;rotation>0;rotation-=90)corners=[corners[2],corners[0],corners[3],corners[1]];
+          return corners;
+        });
         const updateUV=()=>{
           const frames=texture?.frameCount||1,current=texture?.currentFrame||0;
-          coords.forEach((c,j)=>uv.setXY(i*4+j,c[0],1-(1-c[1]+current)/frames));
+          coords.forEach((c,j)=>uv.setXY(i*4*count+j,c[0],1-(1-c[1]+current)/frames));
           uv.needsUpdate=true;
         };
         updateUV();
@@ -68,8 +94,8 @@ export class DeformableMesh {
       geometry.setIndex(indices);
       uv.needsUpdate=true;
       const mesh=new THREE.Mesh(geometry,materials);
-      mesh.position.set(-(tile.cube.origin[0]+tile.cube.size[0]/2-tile.pivot[0]),
-        tile.cube.origin[1]+tile.cube.size[1]/2-tile.pivot[1],tile.cube.origin[2]+tile.cube.size[2]/2-tile.pivot[2]);
+      if(!tile.split)mesh.position.set(-(cube.origin[0]+cube.size[0]/2-tile.pivot[0]),
+        cube.origin[1]+cube.size[1]/2-tile.pivot[1],cube.origin[2]+cube.size[2]/2-tile.pivot[2]);
       mesh.frustumCulled=false;parent.add(mesh);this.geometries.push(geometry);
     }
     const lineMaterial=new THREE.LineBasicMaterial({color:0xe8ad62,depthTest:false});

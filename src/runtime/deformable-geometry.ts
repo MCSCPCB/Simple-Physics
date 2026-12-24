@@ -9,7 +9,9 @@ import { animatedCollisionShapes, physicsBoneOwners } from './collision-shapes';
 import { createDefaultProjectDocument } from '../presets/physics-presets';
 import { validateColliderBudget } from './surface-collision';
 import { attachmentOrder, bindToTets, type Attachment } from './deformable-attachments';
-import { stitchCloth, clothWarnings, type ClothPanel, type SurfaceStitch } from './cloth-stitch';
+import { stitchCloth, clothWarnings, weldCloth, type ClothPanel, type SurfaceStitch } from './cloth-stitch';
+import { hasParameter } from './parameters';
+import { bindWrap } from './cloth-wrap';
 
 export const hasEnabledPhysics = (group: GroupPhysicsData): boolean =>
   group.rigidBody.enabled || group.cloth.enabled || group.softBody.enabled || group.collision.enabled || !!group.curveChain?.enabled;
@@ -35,10 +37,16 @@ export function referencedPhysicsGroups(document: PhysicsProjectDocument): Set<s
 
 export type Point = { rest: Vec3; local: Vec3; bone: string; owner: number; mass: number; pin: number; radius: number;
   key: string; goal: number; stiffness: number; damping: number; top?: boolean; passive?: boolean; attachment?: Attachment };
-export type Link = { a: number; b: number; length: number; pull: number; push: number; damping: number; compressionDamping: number; owner: number; autoStitch?: boolean };
+export type Link = { a: number; b: number; length: number; pull: number; push: number; damping: number; compressionDamping: number; owner: number; autoStitch?: boolean; folded?: boolean; structural?: boolean };
 export type Tet = { ids: number[]; volume: number; owner: number };
 export type Tile = { ids: number[]; width: number; height: number; pivot: Vec3; bones: string[]; owner: number; cube: any;
+  split?: { bones:string[]; upper:any[]; lower:any[] };
   source?: { bone: string; cube: number; faces: Record<string,string> } };
+/** Keep collision/topology indices stable. Only the display needs a second basis. */
+export function displayTiles(scene:DeformableScene) {
+  return scene.tiles.map(t=>({...t,half:t.split?1:0,pieces:t.split?.upper??[t.cube]}))
+    .concat(scene.tiles.flatMap(t=>t.split?[{...t,bones:t.split.bones,half:-1,pieces:t.split.lower}]:[]));
+}
 export type Collider = { bone: string; center: Vec3; half: Vec3; rotation: Vec3; friction: number; damping: number; kind?: string;
   groupUuid?: string; sourceGroupUuid?: string; collections?: number[] };
 export interface DeformableScene {
@@ -49,6 +57,8 @@ export interface DeformableScene {
   owners: Array<{ bone: string; config: GroupPhysicsData; iterations: number }>;
   colliders: Collider[]; hiddenBones: Set<string>; client: any;
   stitches: SurfaceStitch[];
+  /** Second-neighbour springs, not welds or self-collision exclusions. */
+  seamBends: Link[];
   clothWarnings: Array<{groupUuid:string; message:string}>;
   ownerOrder?: number[];
   rigid?: RigidScene;
@@ -227,6 +237,58 @@ export function sliceFace(face: any, from: number[], to: number[], fallbackSize:
     uv_size: size.map((n:number,k:number)=>round((high[k]-low[k])*n)) };
 }
 
+// A single affine cube cannot interpolate all four corners of a twisted
+// patch. Map ABC and BCD independently, using BC as the exact common edge.
+// Bedrock cube faces are rectangular: cover each half with strips that
+// include the diagonal, never leave a hole, and sample the same source UV
+// on BC. Very short terminal strips bound overhang at the two seam ends.
+// This adds geometry, NOT points, links, contact pairs or per-strip bones.
+function splitWraps(scene:DeformableScene,helper:()=>string) {
+  const welded=weldCloth(scene);
+  if(welded===scene)return;
+  const mass=welded.points.map(p=>p.passive||p.pin===1?0:1);
+  const bones=new Map(scene.geometry.bones.map(b=>[b.name,b]));
+  for(const [owner,{config}] of scene.owners.entries()){
+    if(hasParameter(scene.document,config.groupUuid,'pin'))continue;
+    const tiles=scene.tiles.filter(t=>t.owner===owner);
+    if(!tiles.length||tiles.some(t=>Math.abs(t.cube.size[2])>THIN_SURFACE_THICKNESS||
+      Object.keys(t.cube.uv).some(f=>f!=='north'&&f!=='south')))continue;
+    const binding=bindWrap(welded,owner,mass);
+    if(!binding||binding.ring)continue;
+    for(const t of tiles){
+      const {cube,pivot,width:w,height:h}=t;
+      const x=pivot[0]-w/2,y=pivot[1]+h/2;
+      // Remove the old inter-row overlap (including the corresponding
+      // UV margins). Neighbours now meet exactly at the particle edge.
+      const rect=(l:number,r:number,a:number,b:number)=>{
+        const uv:Record<string,any>={};
+        const [cw,ch,z]=cube.size,[ox,oy,oz]=cube.origin;
+        const u0=(x+l*w-ox)/cw,u1=(x+r*w-ox)/cw;
+        const v0=(oy+ch-y+a*h)/ch,v1=(oy+ch-y+b*h)/ch;
+        if(cube.uv.north)uv.north=sliceFace(cube.uv.north,[u0,v0],[u1,v1],[cw,ch]);
+        if(cube.uv.south)uv.south=sliceFace(cube.uv.south,[1-u1,v0],[1-u0,v1],[cw,ch]);
+        return {origin:[x+l*w,y-b*h,oz],size:[(r-l)*w,(b-a)*h,z],uv};
+      };
+      const upper=[],lower=[];
+      // Short patches have much less diagonal overhang. Bound the cost
+      // even for a large model and keep fine strips only on wide spans.
+      const count=Math.min(8,Math.max(4,Math.ceil(Math.min(w,h)*1.5)));
+      const cuts=[0,1/128,...Array.from({length:count-1},(_,k)=>(k+1)/count),127/128,1];
+      for(let i=1;i<cuts.length;i++){
+        const a=cuts[i-1],b=cuts[i];
+        upper.push(rect(0,1-a,a,b));
+        lower.push(rect(1-b,1,a,b));
+      }
+      const names=[helper(),helper(),helper()];
+      const inner=bones.get(t.bones[2])!;
+      inner.cubes=upper;
+      scene.geometry.bones.push({name:names[0],pivot},{name:names[1],parent:names[0],pivot},
+        {...inner,name:names[2],parent:names[1],cubes:lower});
+      t.split={bones:names,upper,lower};
+    }
+  }
+}
+
 /** Compose a face's existing rotation/mirroring with a new tile orientation. */
 export function remapFace(face:any,corners:number[][],fallbackSize:number[]) {
   const rotation=face.uv_rotation??0,size=face.uv_size??fallbackSize;
@@ -262,7 +324,7 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
   }
   if (errors.length) throw new Error(errors.join('\n'));
   const scene: DeformableScene = { kind:'deformable', document, sourceGeometry:clone(source), geometry, bindings,
-    points:[], links:[], stitches:[], clothWarnings:[], tets:[], tiles:[], owners:[], colliders:[], hiddenBones:new Set(), client };
+    points:[], links:[], stitches:[], seamBends:[], clothWarnings:[], tets:[], tiles:[], owners:[], colliders:[], hiddenBones:new Set(), client };
   const frames = boneFrames(source);
   const localPoint = (bone: string, rest: Vec3) => sub(toLocal(frames.get(bone),rest),bones.get(bone)!.pivot ?? [0,0,0]) as Vec3;
   const used = new Set(source.bones.map(b=>b.name.toLowerCase()));
@@ -362,12 +424,13 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
       for(let z=0;z<=counts[2];z++)for(let y=0;y<=counts[1];y++)for(let x=0;x<=counts[0];x++)vertex([x,y,z]);
       const point=(p:number[])=>ids.get(key(p))!;
       const edges=new Set<string>();
-      const link=(a:number,b:number,pull:number,push:number,damping:number,compressionDamping=damping)=>{
+      const link=(a:number,b:number,pull:number,push:number,damping:number,compressionDamping=damping,structural=false)=>{
         if(sheet)return;
         const tag=[Math.min(a,b),Math.max(a,b)].join(':'); if(edges.has(tag))return; edges.add(tag);
         const pa=scene.points[a],pb=scene.points[b],k=(pa.stiffness+pb.stiffness)/2,d=(pa.damping+pb.damping)/2;
         scene.links.push({a,b,length:distance(pa.rest,pb.rest)*(cloth?1-c.shrinkFactor:1+s.length/100),
-          pull:pull*k,push:push*k,damping:damping*d,compressionDamping:compressionDamping*d,owner});
+          pull:pull*k,push:push*k,damping:damping*d,compressionDamping:compressionDamping*d,owner,
+          ...(structural?{structural}:{})});
       };
       const faceUV=cubeFaces(cube,sourceBone);
       const makeTile=(indices:number[], width:number,height:number,mesh:any,faces:Record<string,string>)=>{
@@ -389,8 +452,8 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
         if(cloth)panels.push({bone:sourceBone.name,cube:entry.sourceCube,halfThickness:lengths[axis]/2,
           grid:Array.from({length:counts[v]+1},(_,j)=>Array.from({length:counts[u]+1},(_,i)=>at(i,j)))});
         for(let j=0;j<=counts[v];j++)for(let i=0;i<=counts[u];i++){
-          if(i<counts[u])link(at(i,j),at(i+1,j),c.stiffness.tension,c.stiffness.compression,c.damping.tension,c.damping.compression);
-          if(j<counts[v])link(at(i,j),at(i,j+1),c.stiffness.tension,c.stiffness.compression,c.damping.tension,c.damping.compression);
+          if(i<counts[u])link(at(i,j),at(i+1,j),c.stiffness.tension,c.stiffness.compression,c.damping.tension,c.damping.compression,true);
+          if(j<counts[v])link(at(i,j),at(i,j+1),c.stiffness.tension,c.stiffness.compression,c.damping.tension,c.damping.compression,true);
           if(i+2<=counts[u])link(at(i,j),at(i+2,j),c.stiffness.bending,c.stiffness.bending,c.damping.bending);
           if(j+2<=counts[v])link(at(i,j),at(i,j+2),c.stiffness.bending,c.stiffness.bending,c.damping.bending);
           if(i===counts[u]||j===counts[v])continue;
@@ -529,5 +592,6 @@ export function createDeformableScene(input: PhysicsProjectDocument, source: Geo
     const total=vertices.reduce((s,p)=>s+p.mass,0);
     vertices.forEach(p=>p.mass*=owner.config.softBody.mass/total);
   });
+  splitWraps(scene,helper);
   return scene;
 }

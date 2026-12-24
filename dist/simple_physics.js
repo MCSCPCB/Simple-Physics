@@ -2425,7 +2425,7 @@ THE SOFTWARE.
   // src/constants.ts
   var PLUGIN_ID = "simple_physics";
   var PLUGIN_NAME = "简易物理";
-  var PLUGIN_VERSION = "0.1.2";
+  var PLUGIN_VERSION = "0.1.3";
   var PHYSICS_MODE_ID = "simple_physics_mode";
   var PHYSICS_SCHEMA_VERSION = 1;
   var SUPPORTED_FORMAT_IDS = ["bedrock"];
@@ -6495,7 +6495,7 @@ THE SOFTWARE.
       const ids = rig.jointOrder;
       const pick = (out, values) => A(out, choose("t.joint_id", values));
       const angular = (cone) => !hasHinges ? cone : JOINTS.every((j) => j.hinge === 1) ? hingeSolve(ids, pick) : If(choose("t.joint_id", ids.map((i) => JOINTS[i].hinge)), hingeSolve(ids, pick), cone);
-      const linear = JOINTS.some((j) => j.linearMode);
+      const linear2 = JOINTS.some((j) => j.linearMode);
       const linearPick = (fn) => choose("t.joint_id", ids.map((i) => choose("t.row", [0, 1, 2].map((k) => fn(JOINTS[i], k)))));
       return [A("t.joint_id", 0), Loop(ids.length, [
         If(choose("t.joint_id", ids.map((i) => `v.joint_enabled_${i}`)), [
@@ -6517,7 +6517,7 @@ THE SOFTWARE.
           A("t.upper", 1e6),
           A("t.row", 0),
           Loop(3, [
-            ...linear ? [
+            ...linear2 ? [
               pick("t.linear_mode", ids.map((i) => JOINTS[i].linearMode ?? 0)),
               If("t.linear_mode", [
                 vector("t.axis_x", axes.map((_, k) => `-(${choose("t.joint_id", ids.map((i) => JOINTS[i].twistAxisA[k]))})`)),
@@ -6533,7 +6533,7 @@ THE SOFTWARE.
             cross("t.gb", "t.rb", "t.n"),
             axes.map((k) => A("t.separation" + k, choose("t.jb", BODIES.map((_, i) => "v.d" + i + "." + k)) + "+t.rb" + k + "-(" + choose("t.ja", BODIES.map((_, i) => "v.d" + i + "." + k)) + ")-t.ra" + k)),
             A("t.g", dot("t.n", "t.separation")),
-            ...linear ? [
+            ...linear2 ? [
               A("t.linear_fixed", "t.linear_mode==0||(t.linear_mode==1&&t.row!=1)"),
               A("t.linear_limit", linearPick((j, k) => Number(j.linearLimits?.[k].enabled ?? false))),
               A("t.linear_lower", `(${linearPick((j, k) => j.linearLimits?.[k].lower ?? 0)})*v.body_units`),
@@ -6554,12 +6554,12 @@ THE SOFTWARE.
               ])
             ] : [],
             A("t.lambda", choose("t.row", [0, 1, 2].map((i) => "v.scratch_joint.l" + i))),
-            ...linear ? [If("t.linear_fixed||t.linear_stop||t.linear_spring", equation("t.lambda"))] : [equation("t.lambda")],
+            ...linear2 ? [If("t.linear_fixed||t.linear_stop||t.linear_spring", equation("t.lambda"))] : [equation("t.lambda")],
             dispatch("t.row", [0, 1, 2], (i) => A("v.scratch_joint.l" + i, "t.lambda")),
             A("t.row", "t.row+1")
           ]),
           A("t.upper", 0),
-          ...linear ? [A("t.relax", 16 / 17), A("t.eps", 4 / (dt * dt * 1e7 * 17)), A("t.stiff", 4 / (dt * 17))] : [],
+          ...linear2 ? [A("t.relax", 16 / 17), A("t.eps", 4 / (dt * dt * 1e7 * 17)), A("t.stiff", 4 / (dt * 17))] : [],
           angular([A("t.twist", 0), Loop(2, [
             ...ITERATIONS > 1 ? [A("t.constraint", "t.joint_id*2+t.twist")] : [],
             jointGeometry([
@@ -7833,29 +7833,29 @@ THE SOFTWARE.
   }
   function expressions(document2, rigid) {
     const plan = fxPlan(document2), assignments = [], watched = /* @__PURE__ */ new Set();
-    const bind = (variable, source2, min, max, watch = true) => {
+    const bind2 = (variable, source2, min, max, watch = true) => {
       if (!source2) return;
       const { code } = plan.compiled.get(source2);
       assignments.push(A(variable, `math.clamp(${code},${min},${max})`));
       if (watch) watched.add(variable);
     };
-    if (document2.world.useGravity) bind(worldGravity, document2.world.fx.gravity, -10, 10);
+    if (document2.world.useGravity) bind2(worldGravity, document2.world.fx.gravity, -10, 10);
     for (const g of Object.values(document2.groups)) {
       if (rigid ? !g.rigidBody.enabled : !g.cloth.enabled && !g.softBody.enabled) continue;
       const slot2 = (key) => name(g.groupUuid, key);
-      bind(slot2("gravity"), g.fx.gravity, -100, 100);
-      bind(slot2("damping"), g.fx.damping, 0, 100);
-      if (rigid) bind(slot2("animated"), g.fx.animated, 0, 1);
-      else for (const key of ["pin", "goal", "active"]) bind(slot2(key), g.fx[key], 0, 1);
-      bind(slot2("impulse"), g.fx.impulse, 0, 1, false);
-      for (const key of ["vx", "vy", "vz"]) bind(slot2(key), g.fx[key], -100, 100, false);
+      bind2(slot2("gravity"), g.fx.gravity, -100, 100);
+      bind2(slot2("damping"), g.fx.damping, 0, 100);
+      if (rigid) bind2(slot2("animated"), g.fx.animated, 0, 1);
+      else for (const key of ["pin", "goal", "active"]) bind2(slot2(key), g.fx[key], 0, 1);
+      bind2(slot2("impulse"), g.fx.impulse, 0, 1, false);
+      for (const key of ["vx", "vy", "vz"]) bind2(slot2(key), g.fx[key], -100, 100, false);
     }
     for (const field of document2.virtualObjects) {
       if (field.kind !== "force_field" || !field.enabled || !field.affectLocation) continue;
       const { fx, id, fieldType } = field;
-      bind(name(id, "field_strength"), fx.field_strength, fieldType === "drag" ? 0 : -100, 100);
-      if (fieldType === "drag") bind(name(id, "quadraticDrag"), fx.quadraticDrag, 0, 100);
-      if (fieldType === "wind") bind(name(id, "flow"), fx.flow, 0, 100);
+      bind2(name(id, "field_strength"), fx.field_strength, fieldType === "drag" ? 0 : -100, 100);
+      if (fieldType === "drag") bind2(name(id, "quadraticDrag"), fx.quadraticDrag, 0, 100);
+      if (fieldType === "wind") bind2(name(id, "flow"), fx.flow, 0, 100);
       if (fx.weight) for (const key of plan.compiled.get(fx.weight).dependencies) watched.add(key);
     }
     if (!watched.size) return assignments;
@@ -8127,7 +8127,9 @@ THE SOFTWARE.
         ])
       ];
       const stepNodes = [
-        A("t.kfraction", "1/math.max(1,v.steps-v.kin_step)"),
+        // The live pose is alpha * dt ahead of the last complete tick. Reaching
+        // it early alternates the velocity of a uniformly moving constraint.
+        A("t.kfraction", "1/math.max(1,v.steps-v.kin_step+v.alpha)"),
         xyz5.map((a) => [
           A(`${b}v${a}`, `(${target}${a}-${b}${a})*t.kfraction/${dt}`),
           A(`${b}${a}`, `${b}${a}+${b}v${a}*${dt}`)
@@ -8464,16 +8466,19 @@ THE SOFTWARE.
     return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
   }
   var reduceBounds = (values, fn) => values.length === 1 ? values[0] : `math.${fn}(${reduceBounds(values.slice(0, Math.ceil(values.length / 2)), fn)},${reduceBounds(values.slice(Math.ceil(values.length / 2)), fn)})`;
+  function affineOvershoot(tiles) {
+    return Math.max(0, ...tiles.flatMap((tile) => corners.map((c) => {
+      const u = (tile.cube.origin[0] + (c % 2 ? tile.cube.size[0] : 0) - tile.pivot[0]) / tile.width;
+      const v = (tile.cube.origin[1] + (c < 2 ? tile.cube.size[1] : 0) - tile.pivot[1]) / tile.height;
+      return [0.25 - 0.5 * u + 0.5 * v, 0.25 + 0.5 * u + 0.5 * v, 0.25 - 0.5 * u - 0.5 * v, 0.25 + 0.5 * u - 0.5 * v].reduce((s, w) => s + Math.max(0, -w), 0);
+    })));
+  }
   function ownerBounds(scene, owner, boxes, boneIndex, tiles) {
     if (boxes.length < 3 || boxes.length > 8) return;
     const ids = scene.points.flatMap((p2, i) => p2.owner === owner ? [i] : []);
     const scale4 = `v.dfs${boneIndex.get(scene.owners[owner].bone)}`;
     const radius = Math.max(...ids.map((i) => scene.points[i].radius), ...(tiles ?? []).map((t2) => Math.abs(t2.cube.size[2]) / 2));
-    const overshoot = Math.max(0, ...(tiles ?? []).flatMap((tile) => corners.map((c) => {
-      const u = (tile.cube.origin[0] + (c % 2 ? tile.cube.size[0] : 0) - tile.pivot[0]) / tile.width;
-      const v = (tile.cube.origin[1] + (c < 2 ? tile.cube.size[1] : 0) - tile.pivot[1]) / tile.height;
-      return [0.25 - 0.5 * u + 0.5 * v, 0.25 + 0.5 * u + 0.5 * v, 0.25 - 0.5 * u - 0.5 * v, 0.25 + 0.5 * u - 0.5 * v].reduce((s, w) => s + Math.max(0, -w), 0);
-    })));
+    const overshoot = affineOvershoot(tiles ?? []);
     const flag = (j) => `t.ownerNear${j}`;
     return { flag, nodes: [
       A("t.ownerBoundsValid", 1),
@@ -8563,12 +8568,12 @@ THE SOFTWARE.
         edgeGroups.push(group);
       }
       const edges = edgeGroups.map((group) => {
-        const free = [...group.free], pins2 = [...group.pins], plane = `v.dch${j}${axis2}+${group.radius}*${scale4}`;
+        const free = [...group.free], pins2 = [...group.pins], plane2 = `v.dch${j}${axis2}+${group.radius}*${scale4}`;
         free.forEach((i) => changed.add(i));
-        return If(pins2.map((i) => `math.abs(${local2(i, axis2)}*${sign}-(${plane}))<0.00001*${scale4}`).concat(
+        return If(pins2.map((i) => `math.abs(${local2(i, axis2)}*${sign}-(${plane2}))<0.00001*${scale4}`).concat(
           free.map((i) => `${local2(i, axis2)}*${sign}>v.dch${j}${axis2}-${group.radius}*${scale4}`)
         ).join("&&"), [
-          A("t.supportEdge", `math.max((${free.map((i) => local2(i, axis2)).join("+")})*${sign}/${free.length},${plane}+0.00001*${scale4})*${sign}`),
+          A("t.supportEdge", `math.max((${free.map((i) => local2(i, axis2)).join("+")})*${sign}/${free.length},${plane2}+0.00001*${scale4})*${sign}`),
           free.map((i) => If(`${local2(i, axis2)}!=t.supportEdge`, [A(local2(i, axis2), "t.supportEdge"), A(touched(i), 1)]))
         ]);
       });
@@ -8642,7 +8647,8 @@ THE SOFTWARE.
         A(`v.drestitution${i}`, 0),
         A(`v.dincoming${i}`, xyz2.map((a) => `v.dv${i}${a}*v.dcontact${i}${a}`).join("+"))
       ]));
-      return { nodes: [A(fallback, 0), If(`!v.dfh${boneIndex.get(box.bone)}`, [
+      const plane = planarContact(scene, boneIndex, mass, oi, j, k, sign, boxes, ids, tiles, edgeGroups);
+      return { plane, nodes: [A(fallback, 0), If(`!v.dfh${boneIndex.get(box.bone)}`, [
         prepare2,
         checkPins,
         edges,
@@ -8652,10 +8658,155 @@ THE SOFTWARE.
       ])], fallback, pending, collider: j, axis: k, sign, normalMin, exclusive: boxes.length === 1 };
     });
   }
-  function pointCollisionProgram(scene, boneIndex, mass, inlineBoxes = []) {
+  function planarContact(scene, bones, mass, owner, box, axis2, sign, boxes, ids, tiles, edges) {
+    const root = scene.colliders[box], free = ids.filter((i) => mass[i] !== 0);
+    const radius = scene.points[ids[0]].radius;
+    if (free.length < 6 || !edges.length || !radius || ids.length > 64 || boxes.length > 8 || tiles.some((t2) => t2.split || Math.abs(t2.cube.size[2]) / 2 > radius) || ids.some((i) => scene.points[i].radius !== radius || mass[i] && mass[i] !== mass[free[0]]) || boxes.some((j) => ["capsule", "sphere"].includes(scene.colliders[j].kind ?? ""))) return;
+    const [u, v] = [0, 1, 2].filter((i) => i !== axis2);
+    const a = xyz2[axis2], x = xyz2[u], y = xyz2[v], base = `v.dplane${owner}_`;
+    const live = (j) => `!v.dfh${bones.get(scene.colliders[j].bone)}`;
+    const scale4 = `v.dfs${bones.get(scene.owners[owner].bone)}`;
+    const coord = (r, k) => `v.dcr${box}${r}${k}`;
+    const project = (fn, k) => xyz2.map((a2, r) => `(${fn(a2)}-v.dct${box}${a2})*${coord(r, k)}`).join("+");
+    const tangent = (i, k) => project((a2) => `v.dp${i}${a2}`, k);
+    const normal = (i) => `${base}n${i}`, saved = (i) => `${base}p${i}`;
+    const ok = base + "ok", obstacle = base + "obstacle", pad = base + "pad", front = base + "face";
+    const lo = base + "lo", hi = base + "hi", side = base + "side", eps2 = `0.00001*${scale4}`;
+    const columns = boxes.filter((j) => j !== box).map((j) => {
+      const c = scene.colliders[j], center = (k) => project((a2) => `v.dct${j}${a2}`, k);
+      const extent = xyz2.map((k, d) => `math.abs(${xyz2.map((_, r) => `${coord(r, axis2)}*v.dcr${j}${r}${d}`).join("+")})*(v.dch${j}${k}+${pad})`).join("+");
+      const compatible = c.friction === root.friction && c.damping === root.damping;
+      const flush = compatible ? [
+        `math.abs(t.faceDepth)<${eps2}`,
+        ...xyz2.flatMap((_, r) => [axis2, v].map((d) => `math.abs(${coord(r, d)}-v.dcr${j}${r}${d})<0.0000001`)),
+        `math.abs(${center(v)})+math.abs(v.dch${j}${y}-v.dch${box}${y})<${eps2}`,
+        `t.faceX-v.dch${j}${x}<=${hi}+${eps2}`,
+        `t.faceX+v.dch${j}${x}>=${lo}-${eps2}`
+      ].join("&&") : "0";
+      return If(live(j), [
+        A("t.faceDepth", `(${center(axis2)})*${sign}+${extent}-${front}`),
+        compatible ? A("t.faceX", center(u)) : [],
+        If(
+          flush,
+          [A(lo, `math.min(${lo},t.faceX-v.dch${j}${x})`), A(hi, `math.max(${hi},t.faceX+v.dch${j}${x})`)],
+          A(obstacle, `math.max(${obstacle},t.faceDepth)`)
+        )
+      ]);
+    });
+    const setup = [
+      A(pad, `${number2(radius)}*${scale4}`),
+      A(front, `v.dch${box}${a}+${pad}`),
+      A(lo, `-v.dch${box}${x}`),
+      A(hi, `v.dch${box}${x}`),
+      A(side, `v.dch${box}${y}+${pad}`),
+      A(obstacle, -1e10),
+      columns,
+      A(lo, `${lo}-${pad}`),
+      A(hi, `${hi}+${pad}`)
+    ];
+    const edgeTiles = /* @__PURE__ */ new Set();
+    for (const t2 of tiles) {
+      const pins = t2.ids.filter((i) => !mass[i]).length;
+      if (!pins) continue;
+      if (pins !== 2) return;
+      if (!edges.some((g) => t2.ids.every((i) => mass[i] ? g.free.has(i) : g.pins.has(i)))) return;
+      edgeTiles.add(t2);
+    }
+    const outside = (i) => [
+      A("t.faceX", tangent(i, u)),
+      If(
+        `t.faceX>${lo}&&t.faceX<${hi}&&math.abs(${tangent(i, v)})<${side}`,
+        If(`${normal(i)}< -${pad}*2`, A(ok, 0), A(normal(i), 0))
+      )
+    ];
+    const range = (tile, val) => {
+      const [a2, b, c, d] = tile.ids.map(val);
+      const center = [tile.width, tile.height].map((s, i) => number2((tile.cube.origin[i] + tile.cube.size[i] / 2 - tile.pivot[i]) / s));
+      const size = [tile.width, tile.height].map((s, i) => number2(tile.cube.size[i] / (2 * s)));
+      return [
+        A("t.faceU", `(${b}-${a2}+${d}-${c})*.5`),
+        A("t.faceV", `(${a2}-${c}+${b}-${d})*.5`),
+        A("t.faceC", `(${a2}+${b}+${c}+${d})*.25` + center.map((n2, k) => n2 === "0" ? "" : `+t.face${k ? "V" : "U"}*${n2}`).join("")),
+        A("t.faceR", `math.abs(t.faceU)*${size[0]}+math.abs(t.faceV)*${size[1]}`)
+      ];
+    };
+    const patches = tiles.filter((t2) => !edgeTiles.has(t2)).map((t2) => {
+      const span = (k) => [t2.ids.map((i) => A(`t.faceT${i}`, tangent(i, k))), range(t2, (i) => `t.faceT${i}`)];
+      return [
+        range(t2, normal),
+        A("t.faceGap", "t.faceR-t.faceC"),
+        If(`t.faceGap>${eps2}`, [
+          span(v),
+          If(`math.abs(t.faceC)<${side}+t.faceR`, [
+            span(u),
+            If(
+              `t.faceC-t.faceR<${hi}&&t.faceC+t.faceR>${lo}`,
+              If(
+                `t.faceGap>2*${pad}`,
+                A(ok, 0),
+                t2.ids.map((i) => A(normal(i), `${normal(i)}+t.faceGap+${eps2}`))
+              )
+            )
+          ])
+        ])
+      ];
+    });
+    const edge = edges.map((g) => {
+      const moving = [...g.free], pins = [...g.pins];
+      return If(pins.map((i) => `math.abs(${normal(i)})<${eps2}`).concat(
+        moving.map((i) => `${normal(i)}> -2*${pad}`)
+      ).join("&&"), [
+        A("t.faceEdge", `math.max((${moving.map(normal).join("+")})/${moving.length},${eps2})`),
+        moving.map((i) => A(normal(i), "t.faceEdge"))
+      ], A(ok, 0));
+    });
+    const excess = affineOvershoot(tiles);
+    const check = columns.length ? [
+      A("t.faceMin", reduceBounds(ids.map(normal), "min")),
+      If(`${obstacle}>t.faceMin-(${number2(excess)})*(${reduceBounds(ids.map(normal), "max")}-t.faceMin)`, [
+        If(
+          `${obstacle}>t.faceMin+${eps2}`,
+          A(ok, 0),
+          tiles.map((t2) => [range(t2, normal), If(`t.faceC-t.faceR<${obstacle}-${eps2}`, A(ok, 0))])
+        )
+      ])
+    ] : [];
+    const moved = (i) => `${normal(i)}!=${saved(i)}`;
+    const target = (i, k) => `${base}target${i}${k}`;
+    const expand = If(ok, free.map((i) => If(moved(i), [
+      A("t.facePush", `(${normal(i)}-${saved(i)})*${sign}`),
+      xyz2.map((k, r) => [
+        A(target(i, k), `v.dp${i}${k}+t.facePush*${coord(r, axis2)}`),
+        A(`t.low${k}`, `math.min(t.low${k},${target(i, k)})`),
+        A(`t.high${k}`, `math.max(t.high${k},${target(i, k)})`)
+      ])
+    ])));
+    const commit = free.map((i) => If(moved(i), [
+      xyz2.map((k, r) => [
+        A(`v.dp${i}${k}`, target(i, k)),
+        A(`v.dcontact${i}${k}`, `${coord(r, axis2)}*${sign}`)
+      ]),
+      A(`v.dtouch${i}`, 1),
+      A(`v.dfriction${i}`, root.friction),
+      A(`v.ddamping${i}`, root.damping),
+      A(`v.drestitution${i}`, 0),
+      A(`v.dincoming${i}`, xyz2.map((k) => `v.dv${i}${k}*v.dcontact${i}${k}`).join("+"))
+    ]));
+    return { setup, ok, expand, commit, nodes: [
+      A(ok, `${live(box)}&&${obstacle}<=${eps2}`),
+      If(ok, [
+        ids.map((i) => A(normal(i), `(${tangent(i, axis2)})*${sign}-${front}`)),
+        free.map((i) => [A(saved(i), normal(i)), If(`${normal(i)}<0`, outside(i))]),
+        patches,
+        edge,
+        check
+      ])
+    ] };
+  }
+  function pointCollisionProgram(scene, boneIndex, mass, inlineBoxes = [], bound = []) {
     return scene.owners.map((owner, ownerIndex) => {
       const points = scene.points.flatMap((p2, i) => p2.owner === ownerIndex && mass[i] !== 0 ? [i] : []);
-      const boxes = scene.colliders.flatMap((_, i) => interactsWithCollider(scene, ownerIndex, i) ? [i] : []);
+      const boxes = scene.colliders.flatMap((_, i) => !bound[ownerIndex]?.has(i) && interactsWithCollider(scene, ownerIndex, i) ? [i] : []);
       if (!points.length || !boxes.length) return [];
       const broad = ownerBounds(scene, ownerIndex, boxes, boneIndex);
       const scale4 = `v.dfs${boneIndex.get(owner.bone)}`, limit = owner.config.interactions.maxCorrection;
@@ -8826,10 +8977,10 @@ THE SOFTWARE.
       ]);
     });
   }
-  function surfaceCollisionProgram(scene, boneIndex, mass, attached) {
+  function surfaceCollisionProgram(scene, boneIndex, mass, attached, bound = []) {
     return scene.owners.map((owner, ownerIndex) => {
       const tiles = scene.tiles.filter((tile) => tile.owner === ownerIndex && tile.ids.some((id) => mass[id] !== 0));
-      const boxes = scene.colliders.flatMap((c, i) => c.kind !== "sphere" && c.kind !== "capsule" && interactsWithCollider(scene, ownerIndex, i) ? [i] : []);
+      const boxes = scene.colliders.flatMap((c, i) => !bound[ownerIndex]?.has(i) && c.kind !== "sphere" && c.kind !== "capsule" && interactsWithCollider(scene, ownerIndex, i) ? [i] : []);
       if (!tiles.length || !boxes.length) return [];
       const support = attached?.[ownerIndex], pending = support?.pending;
       const broad = ownerBounds(scene, ownerIndex, boxes, boneIndex, tiles);
@@ -9237,7 +9388,18 @@ THE SOFTWARE.
     const damping = Math.max(c.damping.tension, c.damping.compression, 5);
     const pair = (a, b) => a < b ? `${a}/${b}` : `${b}/${a}`;
     const used = new Set(seams2.map((s) => pair(s.a, s.b)));
-    function bind(a, b, overlap) {
+    function bend(a, b, point, other) {
+      if (!c.stiffness.bending && !c.damping.bending) return;
+      const ia = a.grid[1][a.grid[0].indexOf(point)], ib = b.grid[1][b.grid[0].indexOf(other)];
+      if (ia === void 0 || ib === void 0) return;
+      const x = scene.points[ia], y = scene.points[ib];
+      const length2 = Math.hypot(...sub4(x.rest, y.rest)) * (1 - c.shrinkFactor);
+      if (length2 < eps) return;
+      const k = c.stiffness.bending * (x.stiffness + y.stiffness) / 2;
+      const d = c.damping.bending * (x.damping + y.damping) / 2;
+      scene.seamBends.push({ owner, a: ia, b: ib, length: length2, pull: k, push: k, damping: d, compressionDamping: d });
+    }
+    function bind2(a, b, overlap) {
       for (const point of a.grid[0]) {
         const targets = sample(b, positions[point], overlap);
         if (!targets.length) continue;
@@ -9250,12 +9412,14 @@ THE SOFTWARE.
             a: point,
             b: other,
             autoStitch: true,
+            folded: Math.abs(dot4(a.inward, b.inward)) < eps,
             length: 0,
             pull: stiffness,
             push: stiffness,
             damping,
             compressionDamping: damping
           });
+          if (!overlap) bend(a, b, point, other);
         } else {
           scene.stitches.push({ owner, point, targets, stiffness });
         }
@@ -9265,10 +9429,50 @@ THE SOFTWARE.
       for (const a of edges[i]) for (const b of edges[j]) {
         const hit = match(a, b);
         if (!hit) continue;
-        bind(a, b, hit.overlap);
-        bind(b, a, hit.overlap);
+        bind2(a, b, hit.overlap);
+        bind2(b, a, hit.overlap);
       }
     }
+  }
+  function weldCloth(scene) {
+    const folded = /* @__PURE__ */ new Set();
+    for (const { owner, folded: corner, a, b } of scene.links) {
+      if (!corner) continue;
+      const p2 = scene.points[a], q = scene.points[b];
+      if (p2.top && q.top && p2.pin === 1 && q.pin === 1 && p2.bone === q.bone && !p2.attachment && !q.attachment && Math.hypot(...sub4(p2.rest, q.rest)) <= eps) folded.add(owner);
+    }
+    if (!folded.size) return scene;
+    const parent = scene.points.map((_, i) => i);
+    const root = (i) => parent[i] === i ? i : parent[i] = root(parent[i]);
+    let changed = false;
+    for (const link of scene.links) {
+      if (!link.autoStitch || !folded.has(link.owner)) continue;
+      const a = root(link.a), b = root(link.b), p2 = scene.points[a], q = scene.points[b];
+      if (a === b || p2.attachment || q.attachment || p2.bone !== q.bone || p2.pin !== q.pin || p2.mass !== q.mass || p2.radius !== q.radius || p2.stiffness !== q.stiffness || p2.damping !== q.damping || Math.hypot(...sub4(p2.rest, q.rest)) > eps) continue;
+      parent[b] = a;
+      changed = true;
+    }
+    if (!changed) return scene;
+    const remap = ({ a, b, ...link }) => ({ ...link, a: root(a), b: root(b) });
+    const unique = (links, bends = false) => {
+      const seen = /* @__PURE__ */ new Set();
+      return links.map(remap).filter((l) => {
+        if (l.a === l.b) return false;
+        if (!folded.has(l.owner) || !bends && !l.structural) return true;
+        const key = [Math.min(l.a, l.b), Math.max(l.a, l.b), l.length, l.pull, l.push, l.damping, l.compressionDamping].join(":");
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    };
+    return {
+      ...scene,
+      points: scene.points.map((p2, i) => root(i) === i ? p2 : { ...p2, passive: true, attachment: { ids: [root(i)], weights: [1] } }),
+      links: unique(scene.links),
+      seamBends: unique(scene.seamBends, true),
+      stitches: scene.stitches.map((s) => ({ ...s, point: root(s.point), targets: s.targets.map((t2) => ({ ...t2, id: root(t2.id) })) })),
+      tiles: scene.tiles.map((t2) => ({ ...t2, ids: t2.ids.map(root) }))
+    };
   }
   function clothWarnings(scene, owner, panels) {
     const { config, bone } = scene.owners[owner];
@@ -9307,6 +9511,266 @@ THE SOFTWARE.
     });
   }
 
+  // src/runtime/cloth-wrap.ts
+  var num = (v) => String(Math.round(v * 1e8) / 1e8);
+  var unit3 = (v) => scale2(v, 1 / Math.max(1e-8, Math.hypot(...v)));
+  function bind(scene, owner, mass) {
+    const { points, colliders, sourceGeometry } = scene;
+    const tiles = scene.tiles.filter((t2) => t2.owner === owner);
+    if (!tiles.length || !colliders.length || !points.some((p2) => p2.owner === owner && p2.passive)) return;
+    const frames = boneFrames(sourceGeometry);
+    const pivot2 = new Map(sourceGeometry.bones.map((b) => [b.name, b.pivot ?? [0, 0, 0]]));
+    const above = /* @__PURE__ */ new Map();
+    for (const { ids: [a, b, c, d] } of tiles) {
+      if (above.has(c) && above.get(c) !== a || above.has(d) && above.get(d) !== b) return;
+      above.set(c, a);
+      above.set(d, b);
+    }
+    const top = (id) => {
+      for (let j = 0; j < points.length && mass[id] !== 0 && above.has(id); j++) id = above.get(id);
+      return id;
+    };
+    const columns = /* @__PURE__ */ new Map(), boxes = /* @__PURE__ */ new Set();
+    const anchor2 = points[top(tiles[0].ids[0])].bone;
+    const parent = frames.get(anchor2);
+    for (const { ids } of tiles) {
+      const [a, b, c] = ids.map((i) => points[i].rest);
+      const normal = unit3(cross2(sub2(b, a), sub2(c, a)));
+      const pins = ids.map(top);
+      if (pins.some((i) => mass[i] !== 0 || !points[i].top || points[i].attachment || points[i].bone !== anchor2) || ids.some((i) => typeof mass[i] !== "number" || points[i].attachment || !points[i].top && !mass[i])) return;
+      const faces = [];
+      for (const [j, box] of colliders.entries()) {
+        if (!interactsWithCollider(scene, owner, j) || box.kind === "sphere" || box.kind === "capsule") continue;
+        const frame2 = frames.get(box.bone), inv = conjugate(modelRotation(box.rotation));
+        const local2 = (id) => rotate2(inv, sub2(sub2(toLocal(frame2, points[id].rest), pivot2.get(box.bone)), box.center));
+        const direction = rotate2(inv, rotate2(conjugate(frame2.q), normal));
+        const axis2 = direction.findIndex((x) => Math.abs(x) > 0.99999);
+        if (axis2 < 0) continue;
+        const coords = [...ids, ...pins].map(local2);
+        const sign = Math.sign(coords[0][axis2]), gap = sign * coords[0][axis2] - box.half[axis2];
+        if (gap < -1e-5 || gap > box.half[axis2]) continue;
+        const across = unit3(sub2(coords[1], coords[0]));
+        if (!across.some((x) => Math.abs(x) > 0.99999)) continue;
+        const along = coords.map((p2) => dot2(p2, across)), r = dot2(box.half, across.map(Math.abs));
+        const width = Math.max(...along) - Math.min(...along);
+        if (box.half.some((h, k) => k !== axis2 && Math.abs(across[k]) < 1e-3 && (coords.every((p2) => p2[k] > h) || coords.every((p2) => p2[k] < -h)))) continue;
+        const overlap = Math.min(r, Math.max(...along)) - Math.max(-r, Math.min(...along));
+        if (overlap < -1e-3) continue;
+        const slack = overlap < 0.15 * Math.min(2 * r, width) ? 0.1 * width : 0;
+        faces.push({ box: j, axis: axis2, sign, gap, slack });
+      }
+      if (!faces.length) return;
+      for (const face of faces) {
+        boxes.add(face.box);
+        const f = colliders[face.box], v = [0, 0, 0];
+        v[face.axis] = face.sign;
+        const outward = rotate2(frames.get(f.bone).q, rotate2(modelRotation(f.rotation), v));
+        const out = rotate2(conjugate(parent.q), outward);
+        for (const [k, id] of ids.entries()) {
+          if (mass[id] === 0) continue;
+          const pin = pins[k], delta = sub2(points[id].rest, points[pin].rest);
+          if (Math.hypot(...delta) < 1e-6 || Math.abs(dot2(unit3(delta), normal)) > 1e-5) return;
+          const key = `${id}:${out.map(num).join(",")}`;
+          if (!columns.has(key)) columns.set(key, {
+            id,
+            pin,
+            out,
+            down: rotate2(conjugate(parent.q), unit3(delta)),
+            length: Math.hypot(...delta),
+            faces: []
+          });
+          const col = columns.get(key);
+          const existing = col.faces.find((t2) => t2.box === face.box);
+          if (!existing) col.faces.push({ ...face });
+          else existing.slack = Math.min(existing.slack, face.slack);
+        }
+      }
+    }
+    const groups = /* @__PURE__ */ new Map();
+    for (const col of columns.values()) {
+      if (!groups.has(col.id)) groups.set(col.id, []);
+      groups.get(col.id).push(col);
+    }
+    const surrounded = /* @__PURE__ */ new Set();
+    for (const group of groups.values()) {
+      if (group.length === 1) continue;
+      const [a, b] = group;
+      if (group.length !== 2 || Math.abs(dot2(a.out, b.out)) > 1e-5) return;
+      for (const f of a.faces) if (b.faces.some((g) => g.box === f.box)) surrounded.add(f.box);
+    }
+    if (boxes.size && surrounded.size === boxes.size) return { groups, boxes };
+  }
+  function bindWrap(scene, owner, mass) {
+    const { cloth, interactions: interactions2 } = scene.owners[owner].config;
+    if (!cloth.enabled || !cloth.autoStitch || !cloth.collisions.enabled || !cloth.collisions.objectCollisions || interactions2.maxCorrection || scene.stitches.some((s) => s.owner === owner) || scene.links.some((l) => l.owner === owner && l.autoStitch)) return;
+    const binding = bind(scene, owner, mass);
+    if (!binding) return;
+    const cols = [...binding.groups.values()], box = [...binding.boxes][0];
+    const { down, length: length2, pin } = cols[0][0], anchor2 = scene.points[pin].bone;
+    const c = scene.colliders[box];
+    const axial = down.findIndex((x) => Math.abs(x) > 0.99999);
+    const ring2 = cols.length === 4 && binding.boxes.size === 1 && axial >= 0 && length2 <= 2 * Math.min(...c.half) && c.bone === anchor2 && c.rotation.every((x) => Math.abs(x) < 1e-6) && cols.every((pair) => pair.length === 2 && pair.every((col) => Math.abs(col.length - length2) < 1e-6 && dot2(col.down, down) > 0.99999 && col.faces.length === 1 && col.faces[0].axis !== axial && col.faces[0].gap > scene.points[col.id].radius)) && new Set(cols.flat().map((col) => `${col.faces[0].axis}:${col.faces[0].sign}`)).size === 4;
+    return { ...binding, ring: ring2 };
+  }
+  function wrapContacts(scene, owner, boneIndex, mass) {
+    const binding = bindWrap(scene, owner, mass);
+    if (!binding) return;
+    const { cloth } = scene.owners[owner].config;
+    const { groups, boxes } = binding;
+    const xyz5 = axes;
+    const ids = [...groups.keys()];
+    const columns = [...groups.values()].flat();
+    const hidden = (j) => `v.dfh${boneIndex.get(scene.colliders[j].bone)}`;
+    const visible = (faces) => faces.map((f) => `!${hidden(f.box)}`).join("||");
+    const dir = (b, v, r) => {
+      const terms = v.flatMap((x, j) => {
+        if (Math.abs(x) < 1e-8) return [];
+        const a = `v.dfr${b}${r}${j}`;
+        return [num(x) === "1" ? a : num(x) === "-1" ? `-${a}` : `${num(x)}*${a}`];
+      });
+      return terms.length === 1 ? terms[0] : `(${terms.join("+") || "0"})`;
+    };
+    const rim = (live) => {
+      const box = [...boxes][0], { pin, length: length2, down } = columns[0];
+      const b = boneIndex.get(scene.points[pin].bone);
+      const axis2 = (r, j) => `v.dcr${box}${r}${j}`;
+      const offset = (j) => `v.drim${owner}_${j}`;
+      const solved = xyz5.map((k) => A("t.delta" + k, `(${ids.map((id) => `v.dp${id}${k}-v.dp${groups.get(id)[0].pin}${k}`).join("+")})*0.25`));
+      const clamp = xyz5.map((_, j) => {
+        const gap = (sign) => Math.min(...columns.filter((c) => c.faces[0].axis === j && c.faces[0].sign === sign).map((c) => c.faces[0].gap - scene.points[c.id].radius));
+        const axial = Math.abs(down[j]) > 0.99999, center = down[j] * length2 * (1 - cloth.shrinkFactor);
+        const lo = axial ? center - 0.1 * length2 : -gap(1), hi = axial ? center + 0.1 * length2 : gap(-1);
+        return A(offset(j), `math.clamp(${xyz5.map((k, r) => `t.delta${k}*${axis2(r, j)}`).join("+")},${num(lo)}*v.dfs${b},${num(hi)}*v.dfs${b})`);
+      });
+      return If(`!${hidden(box)}`, [
+        live ? If("v.dreset", down.map((d, j) => A(offset(j), `${num(length2 * d)}*v.dfs${b}`))) : [solved, clamp],
+        xyz5.map((k, r) => [
+          A("t.span", xyz5.map((_, j) => `${axis2(r, j)}*${offset(j)}`).join("+")),
+          ids.map((id) => A(
+            `v.${live ? "dwp" : "dp"}${id}${k}`,
+            `v.${live ? "dlive" : "dp"}${groups.get(id)[0].pin}${k}+t.span`
+          ))
+        ])
+      ]);
+    };
+    const project = (live) => {
+      if (binding.ring) return rim(live);
+      const p2 = (i, k) => `v.${live ? "dwp" : "dp"}${i}${k}`;
+      const constants = /* @__PURE__ */ new Map(), setup = [];
+      const shared = (expr2) => {
+        if (!constants.has(expr2)) {
+          const key = `v.dwrap${owner}_c${constants.size}`;
+          constants.set(expr2, key);
+          setup.push(A(key, expr2));
+        }
+        return constants.get(expr2);
+      };
+      const dot7 = (a, value) => xyz5.map((k, r) => `${value(k, r)}*(${a[r]})`).join("+");
+      const solve2 = columns.map((col) => {
+        const { id, pin, out, down, length: length2, faces } = col;
+        const b = boneIndex.get(scene.points[pin].bone);
+        const root = (k) => live ? `v.dlive${pin}${k}` : p2(pin, k);
+        const radius = scene.points[id].radius;
+        const m = xyz5.map((_, r) => dir(b, out, r)), d = xyz5.map((_, r) => dir(b, down, r));
+        const u = xyz5.map((_, r) => dir(b, cross2(out, down), r));
+        const delta = (k) => `(${p2(id, k)}-${root(k)})`;
+        const move = (axis2, amount = "t.wpush") => xyz5.map((k, r) => A(p2(id, k), `${p2(id, k)}+${axis2[r]}*${amount}`));
+        const gap = Math.min(0.12 * length2, Math.max(0, Math.min(...faces.map((f) => f.gap)) - radius));
+        const wl = shared(`${num(length2 * (1 - cloth.shrinkFactor))}*v.dfs${b}`);
+        const lower = shared(`0.64*${wl}`), upper = shared(`1.025*${wl}`);
+        const limit = shared(`${num(0.065 * length2)}*v.dfs${b}`);
+        let floor = shared(`-${num(gap)}*v.dfs${b}`), cap = shared(`0.21*${wl}`);
+        const supports = faces.map(({ box: j, axis: axis2, sign, slack }) => {
+          const normal = xyz5.map((_, r) => `${sign < 0 ? "-" : ""}v.dcr${j}${r}${axis2}`);
+          const ws = shared(`-(${dot7(d, (_, r) => normal[r])})`), cos = shared(dot7(m, (_, r) => normal[r]));
+          const active = shared(`!${hidden(j)}&&${ws}>=-0.00001&&${cos}>-0.34`);
+          const wc = shared(`math.max(0,${cos})`);
+          const offset = shared(`${dot7(normal, (k) => `(${root(k)}-v.dct${j}${k})`)}-v.dch${j}${xyz5[axis2]}+(${num(slack - radius)})*v.dfs${b}`);
+          const wh = shared(`${cos}<0?${offset}-3*${cos}*${wl}:${offset}`);
+          const min = shared(`(0.8-0.32*${ws}*${ws})*${wl}`);
+          floor = shared(`${active}&&${wh}<${min}*${ws}?math.max(${floor},${ws}*math.sqrt(math.max(0,${min}*${min}-${wh}*${wh}))-${wc}*${wh}):${floor}`);
+          cap = shared(`${active}?math.max(${cap},${floor}+0.125*${wl}):${cap}`);
+          return If(active, [
+            A("t.wpush", `math.clamp(t.wr,${floor},${cap})-t.wr`),
+            If("t.wpush!=0", [move(m), A("t.wr", "t.wr+t.wpush")]),
+            A("t.wdist", `${wh}+${dot7(normal, delta)}`),
+            If("t.wdist<0", [
+              A("t.wpush", `math.min(-t.wdist*${wc},${cap}-t.wr)`),
+              move(m),
+              A("t.wr", "t.wr+t.wpush"),
+              A("t.wpush", `math.max(-${wl},math.min(0,(t.wdist+t.wpush*${wc})/math.max(0.1,${ws})))`),
+              move(d)
+            ])
+          ]);
+        });
+        return If(visible(faces), [
+          // Limit lateral drift on a single face. At a shared corner that
+          // axis is the adjacent panel's normal; its contact takes precedence.
+          groups.get(id).length === 1 ? [
+            A("t.width", dot7(u, delta)),
+            A("t.wgrow", `math.clamp(t.width,-${limit},${limit})-t.width`),
+            If("t.wgrow!=0", move(u, "t.wgrow"))
+          ] : [],
+          // The lining stays outside the wearer's rest envelope even when
+          // the box swings away. The other side is free to billow outward.
+          A("t.wr", dot7(m, delta)),
+          // Bound the whole column, not only the last neighbour link. With
+          // several rows, a landing can otherwise stretch the already-solved
+          // top row by the sum of all corrections below it. Apply once before
+          // either face projects the corner, so contact still has priority.
+          groups.get(id)[0] === col ? [
+            A("t.wspan", dot7(d, delta)),
+            A("t.wpush", `math.clamp(t.wspan,${lower},${upper})-t.wspan`),
+            If("t.wpush!=0", move(d))
+          ] : [],
+          // Free billow is bounded by the tether, not by a fixed model size.
+          // A moving support can raise the bound to make room for contact.
+          supports,
+          A("t.wpush", `math.clamp(t.wr,${floor},${cap})-t.wr`),
+          If("t.wpush!=0", move(m)),
+          A("t.walong", dot7(d, delta)),
+          If("t.walong<0", move(d, "(-t.walong)"))
+        ]);
+      });
+      return [
+        live ? setup : If("!v.diteration", setup),
+        solve2,
+        // Both normals share the same downward coordinate. Expand the fold
+        // after both contacts, so a rising edge cannot collapse to a line.
+        columns.filter((c) => groups.get(c.id).length > 1).map(({ id, pin, out, down, length: length2, faces }) => {
+          const b = boneIndex.get(scene.points[pin].bone);
+          const root = (k) => live ? `v.dlive${pin}${k}` : p2(pin, k);
+          const m = xyz5.map((_, r) => dir(b, out, r)), d = xyz5.map((_, r) => dir(b, down, r));
+          return If(visible(faces), [
+            xyz5.map((k) => A("t.wv" + k, `${p2(id, k)}-${root(k)}`)),
+            A("t.wpush", `0.26*(${num(0.8 * length2)}*v.dfs${b}-(${dot7(d, (k) => "t.wv" + k)}))-(${dot7(m, (k) => "t.wv" + k)})`),
+            If("t.wpush>0", xyz5.map((k, r) => A(p2(id, k), `${p2(id, k)}+${m[r]}*t.wpush`)))
+          ]);
+        })
+      ];
+    };
+    const solve = [
+      ids.map((i) => xyz5.map((k) => A(`v.dwpre${i}${k}`, `v.dp${i}${k}`))),
+      project(false),
+      ids.map((i) => xyz5.map((k) => A(
+        `v.dwkick${i}${k}`,
+        `(v.diteration?v.dwkick${i}${k}:0)+(v.dp${i}${k}-v.dwpre${i}${k})`
+      )))
+    ];
+    const limitVelocity = ids.map((i) => {
+      const pin = groups.get(i)[0].pin;
+      const kick = (k) => `v.dwkick${i}${k}`;
+      return [
+        A("t.wlen", xyz5.map((k) => `${kick(k)}*${kick(k)}`).join("+")),
+        If("t.wlen>0", [
+          A("t.wfactor", `math.clamp((${xyz5.map((k) => `(v.dp${i}${k}-v.dq${i}${k}-v.dp${pin}${k}+v.dq${pin}${k})*${kick(k)}`).join("+")})/math.max(t.wlen,0.0000001),0,1)`),
+          xyz5.map((k) => A(kick(k), `t.wfactor*${kick(k)}`))
+        ])
+      ];
+    });
+    return { boxes, ids, solve, limitVelocity, live: project(true) };
+  }
+
   // src/runtime/deformable-geometry.ts
   var hasEnabledPhysics = (group) => group.rigidBody.enabled || group.cloth.enabled || group.softBody.enabled || group.collision.enabled || !!group.curveChain?.enabled;
   function referencedPhysicsGroups(document2) {
@@ -9333,6 +9797,9 @@ THE SOFTWARE.
     }
     for (const track2 of document2.tracks) if (track2.property !== "field_strength") add4(track2.target);
     return ids;
+  }
+  function displayTiles(scene) {
+    return scene.tiles.map((t2) => ({ ...t2, half: t2.split ? 1 : 0, pieces: t2.split?.upper ?? [t2.cube] })).concat(scene.tiles.flatMap((t2) => t2.split ? [{ ...t2, bones: t2.split.bones, half: -1, pieces: t2.split.lower }] : []));
   }
   var FACES = {
     north: { normal: [0, 0, -1], corners: [[0, 1, 0], [1, 1, 0], [0, 0, 0], [1, 0, 0]] },
@@ -9488,6 +9955,49 @@ THE SOFTWARE.
       uv_size: size.map((n2, k) => round((high[k] - low[k]) * n2))
     };
   }
+  function splitWraps(scene, helper) {
+    const welded = weldCloth(scene);
+    if (welded === scene) return;
+    const mass = welded.points.map((p2) => p2.passive || p2.pin === 1 ? 0 : 1);
+    const bones = new Map(scene.geometry.bones.map((b) => [b.name, b]));
+    for (const [owner, { config }] of scene.owners.entries()) {
+      if (hasParameter(scene.document, config.groupUuid, "pin")) continue;
+      const tiles = scene.tiles.filter((t2) => t2.owner === owner);
+      if (!tiles.length || tiles.some((t2) => Math.abs(t2.cube.size[2]) > THIN_SURFACE_THICKNESS || Object.keys(t2.cube.uv).some((f) => f !== "north" && f !== "south"))) continue;
+      const binding = bindWrap(welded, owner, mass);
+      if (!binding || binding.ring) continue;
+      for (const t2 of tiles) {
+        const { cube, pivot: pivot2, width: w, height: h } = t2;
+        const x = pivot2[0] - w / 2, y = pivot2[1] + h / 2;
+        const rect = (l, r, a, b) => {
+          const uv = {};
+          const [cw, ch, z] = cube.size, [ox, oy, oz] = cube.origin;
+          const u0 = (x + l * w - ox) / cw, u1 = (x + r * w - ox) / cw;
+          const v0 = (oy + ch - y + a * h) / ch, v1 = (oy + ch - y + b * h) / ch;
+          if (cube.uv.north) uv.north = sliceFace(cube.uv.north, [u0, v0], [u1, v1], [cw, ch]);
+          if (cube.uv.south) uv.south = sliceFace(cube.uv.south, [1 - u1, v0], [1 - u0, v1], [cw, ch]);
+          return { origin: [x + l * w, y - b * h, oz], size: [(r - l) * w, (b - a) * h, z], uv };
+        };
+        const upper = [], lower = [];
+        const count = Math.min(8, Math.max(4, Math.ceil(Math.min(w, h) * 1.5)));
+        const cuts = [0, 1 / 128, ...Array.from({ length: count - 1 }, (_, k) => (k + 1) / count), 127 / 128, 1];
+        for (let i = 1; i < cuts.length; i++) {
+          const a = cuts[i - 1], b = cuts[i];
+          upper.push(rect(0, 1 - a, a, b));
+          lower.push(rect(1 - b, 1, a, b));
+        }
+        const names = [helper(), helper(), helper()];
+        const inner = bones.get(t2.bones[2]);
+        inner.cubes = upper;
+        scene.geometry.bones.push(
+          { name: names[0], pivot: pivot2 },
+          { name: names[1], parent: names[0], pivot: pivot2 },
+          { ...inner, name: names[2], parent: names[1], cubes: lower }
+        );
+        t2.split = { bones: names, upper, lower };
+      }
+    }
+  }
   function remapFace(face, corners2, fallbackSize) {
     const rotation2 = face.uv_rotation ?? 0, size = face.uv_size ?? fallbackSize;
     if (![0, 90, 180, 270].includes(rotation2)) throw new Error("UV 旋转须为 0/90/180/270 度。");
@@ -9531,6 +10041,7 @@ THE SOFTWARE.
       points: [],
       links: [],
       stitches: [],
+      seamBends: [],
       clothWarnings: [],
       tets: [],
       tiles: [],
@@ -9630,8 +10141,8 @@ THE SOFTWARE.
         const vertex = (index) => {
           const coordinate = dimensions.map((n2, k) => cube.origin[k] + n2 * (counts[k] ? index[k] / counts[k] : 0.5));
           const pointKey = `${cubeIndex}:${index.map((v2, k) => counts[k] ? Number((v2 / counts[k]).toFixed(8)) : 0).join(",")}`;
-          const bind = worldPoint3(coordinate), rest = g.referencePoints.find((p2) => p2.key === pointKey)?.position ?? bind, id = scene.points.length;
-          if (cloth) positions[id] = bind;
+          const bind2 = worldPoint3(coordinate), rest = g.referencePoints.find((p2) => p2.key === pointKey)?.position ?? bind2, id = scene.points.length;
+          if (cloth) positions[id] = bind2;
           const weights = { goal: 1, mass: 1, stiffness: 1, damping: 1 };
           const fu = dimensions[u] < 0 ? 1 - index[u] / counts[u] : index[u] / counts[u], fv = dimensions[v] < 0 ? 1 - index[v] / counts[v] : index[v] / counts[v], e = c.edgePins;
           let pin = cloth && applyEdgePins && (e.top && fv >= 1 - e.depthRatio || e.bottom && fv <= e.depthRatio || e.left && fu <= e.depthRatio || e.right && fu >= 1 - e.depthRatio || e.topCorners && fv >= 1 - e.depthRatio && (fu <= e.depthRatio || fu >= 1 - e.depthRatio)) ? c.pinStiffness : 0;
@@ -9675,7 +10186,7 @@ THE SOFTWARE.
         for (let z = 0; z <= counts[2]; z++) for (let y = 0; y <= counts[1]; y++) for (let x = 0; x <= counts[0]; x++) vertex([x, y, z]);
         const point = (p2) => ids.get(key(p2));
         const edges = /* @__PURE__ */ new Set();
-        const link = (a, b, pull, push, damping, compressionDamping = damping) => {
+        const link = (a, b, pull, push, damping, compressionDamping = damping, structural = false) => {
           if (sheet) return;
           const tag = [Math.min(a, b), Math.max(a, b)].join(":");
           if (edges.has(tag)) return;
@@ -9689,7 +10200,8 @@ THE SOFTWARE.
             push: push * k,
             damping: damping * d,
             compressionDamping: compressionDamping * d,
-            owner
+            owner,
+            ...structural ? { structural } : {}
           });
         };
         const faceUV = cubeFaces(cube, sourceBone);
@@ -9738,8 +10250,8 @@ THE SOFTWARE.
             grid: Array.from({ length: counts[v] + 1 }, (_, j) => Array.from({ length: counts[u] + 1 }, (_2, i) => at(i, j)))
           });
           for (let j = 0; j <= counts[v]; j++) for (let i = 0; i <= counts[u]; i++) {
-            if (i < counts[u]) link(at(i, j), at(i + 1, j), c.stiffness.tension, c.stiffness.compression, c.damping.tension, c.damping.compression);
-            if (j < counts[v]) link(at(i, j), at(i, j + 1), c.stiffness.tension, c.stiffness.compression, c.damping.tension, c.damping.compression);
+            if (i < counts[u]) link(at(i, j), at(i + 1, j), c.stiffness.tension, c.stiffness.compression, c.damping.tension, c.damping.compression, true);
+            if (j < counts[v]) link(at(i, j), at(i, j + 1), c.stiffness.tension, c.stiffness.compression, c.damping.tension, c.damping.compression, true);
             if (i + 2 <= counts[u]) link(at(i, j), at(i + 2, j), c.stiffness.bending, c.stiffness.bending, c.damping.bending);
             if (j + 2 <= counts[v]) link(at(i, j), at(i, j + 2), c.stiffness.bending, c.stiffness.bending, c.damping.bending);
             if (i === counts[u] || j === counts[v]) continue;
@@ -9900,10 +10412,51 @@ THE SOFTWARE.
       const total = vertices.reduce((s, p2) => s + p2.mass, 0);
       vertices.forEach((p2) => p2.mass *= owner.config.softBody.mass / total);
     });
+    splitWraps(scene, helper);
     return scene;
   }
 
   // src/runtime/deformable-cache.ts
+  function airBounds(ids, radius, owner, solid2, expand = []) {
+    const xyz5 = axes, prefix = `v.dair${owner}_`;
+    const bound = (a, op, list) => {
+      if (list.length === 1) return `v.dp${list[0]}${a}`;
+      const n2 = list.length >> 1;
+      return `math.${op}(${bound(a, op, list.slice(0, n2))},${bound(a, op, list.slice(n2))})`;
+    };
+    const sample2 = frameTerrainCache(solid2);
+    return { clear: prefix + "clear", check: prefix + "check", probe: [
+      xyz5.map((a) => [
+        A(`t.low${a}`, bound(a, "min", ids)),
+        A(`t.high${a}`, bound(a, "max", ids))
+      ]),
+      expand,
+      xyz5.map((a) => [
+        A(`t.low${a}`, `math.floor((t.low${a}${a === "y" ? `-(${radius})-0.0001` : ""})/v.dunits+v.dbase${a})`),
+        A(`t.high${a}`, `math.floor(t.high${a}/v.dunits+v.dbase${a})`)
+      ]),
+      If(`!${prefix}clear||` + xyz5.map((a) => `t.low${a}<${prefix}low${a}||t.high${a}>${prefix}high${a}`).join("||"), [
+        A(`${prefix}clear`, 0),
+        If(xyz5.map((a) => `t.high${a}-t.low${a}<=1`).join("&&"), [
+          A("t.blockx", "t.lowx"),
+          A("t.solid", 0),
+          Loop("t.highx-t.lowx+1", [
+            A("t.blockz", "t.lowz"),
+            Loop("t.highz-t.lowz+1", [
+              A("t.blocky", "t.lowy"),
+              Loop("t.highy-t.lowy+1", [If("!t.solid", sample2), A("t.blocky", "t.blocky+1")]),
+              A("t.blockz", "t.blockz+1")
+            ]),
+            A("t.blockx", "t.blockx+1")
+          ]),
+          If("!t.solid", [
+            A(`${prefix}clear`, 1),
+            xyz5.map((a) => [A(`${prefix}low${a}`, `t.low${a}`), A(`${prefix}high${a}`, `t.high${a}`)])
+          ])
+        ])
+      ])
+    ] };
+  }
   function frameTerrainCache(solid2, slots2 = 8) {
     const xyz5 = axes, ids = Array.from({ length: slots2 }, (_, i) => i);
     return [
@@ -10165,9 +10718,11 @@ THE SOFTWARE.
   var p = (i, a) => `v.dp${i}${a}`;
   var velocity = (i, a) => `v.dv${i}${a}`;
   var anchor = (i, a) => `v.da${i}${a}`;
+  var liveAnchor = (i, a) => `v.dlive${i}${a}`;
   var oldAnchor = (i, a) => `v.dl${i}${a}`;
   var output = (i, a) => `v.do${i}${a}`;
   var flat2 = (nodes) => [nodes].flat(Infinity);
+  var anyOf = (tests, action) => Array.from({ length: Math.ceil(tests.length / 8) }, (_, i) => If(tests.slice(i * 8, i * 8 + 8).join("||"), action));
   var length = (s) => `math.sqrt(${dot(s, s)})`;
   var yawMap = (x, y, z) => [`v.dcy*(${x})+v.dsy*(${z})`, y, `v.dsy*(${x})-v.dcy*(${z})`];
   var solid = "q.relative_block_has_any_tag(t.blockx+0.5-q.position(0),t.blocky+0.5-q.position(1),t.blockz+0.5-q.position(2),'minecraft:is_axe_item_destructible','minecraft:is_hoe_item_destructible','minecraft:is_pickaxe_item_destructible','minecraft:is_shovel_item_destructible','not_feature_replaceable')";
@@ -10224,16 +10779,18 @@ THE SOFTWARE.
     ];
     return [
       A("t.bone", `q.bone_orientation_trs('${bone.toLowerCase()}')`),
+      A(`v.dfresize${index}`, `v.dfs${index}!=math.abs(t.bone.s.x)`),
       A(`v.dfs${index}`, "math.abs(t.bone.s.x)"),
-      A(`v.dfh${index}`, "math.abs(t.bone.s.x)<0.000001||math.abs(t.bone.s.y)<0.000001||math.abs(t.bone.s.z)<0.000001"),
+      A(`v.dfh${index}`, `v.dfs${index}<0.000001||math.abs(t.bone.s.y)<0.000001||math.abs(t.bone.s.z)<0.000001`),
       xyz3.map((a, k) => A(`v.dft${index}${a}`, `v.dorigin${a}+(${yawMap("t.bone.t.x", "t.bone.t.y", "t.bone.t.z")[k]})`)),
-      If(nativeOnly ? "1" : `!v.dframe${index}ready||v.dframe${index}cy!=v.dcy||v.dframe${index}sy!=v.dsy||` + xyz3.map((a) => `v.dframe${index}${a}!=t.bone.r.${a}`).join("||"), [
-        A("t.ca", "math.cos(t.bone.r.x)"),
-        A("t.sa", "-math.sin(t.bone.r.x)"),
-        A("t.cb", "math.cos(t.bone.r.y)"),
-        A("t.sb", "math.sin(t.bone.r.y)"),
-        A("t.cc", "math.cos(t.bone.r.z)"),
-        A("t.sc", "-math.sin(t.bone.r.z)"),
+      A(`v.dfturn${index}`, nativeOnly ? "1" : `!v.dframe${index}ready||v.dframe${index}cy!=v.dcy||v.dframe${index}sy!=v.dsy||` + xyz3.map((a) => `v.dframe${index}${a}!=t.bone.r.${a}`).join("||")),
+      If(`v.dfturn${index}`, [
+        A("t.ca", "t.bone.r.x!=0?math.cos(t.bone.r.x):1"),
+        A("t.sa", "t.bone.r.x!=0?-math.sin(t.bone.r.x):0"),
+        A("t.cb", "t.bone.r.y!=0?math.cos(t.bone.r.y):1"),
+        A("t.sb", "t.bone.r.y!=0?math.sin(t.bone.r.y):0"),
+        A("t.cc", "t.bone.r.z!=0?math.cos(t.bone.r.z):1"),
+        A("t.sc", "t.bone.r.z!=0?-math.sin(t.bone.r.z):0"),
         [0, 1, 2].map((j) => yawMap(r[0][j], r[1][j], r[2][j]).map((value, k) => A(`v.dfr${index}${k}${j}`, value))),
         xyz3.map((a) => A(`v.dframe${index}${a}`, `t.bone.r.${a}`)),
         A(`v.dframe${index}cy`, "v.dcy"),
@@ -10242,9 +10799,43 @@ THE SOFTWARE.
       ])
     ];
   }
-  var worldPoint = (index, point, k) => `v.dft${index}${xyz3[k]}+(${point.map((q, j) => `${n(q)}*v.dfr${index}${k}${j}`).join("+")})*v.dfs${index}`;
+  var linear = (coeff, term) => coeff.flatMap((q, j) => !q ? [] : [q === 1 ? term(j) : q === -1 ? `-${term(j)}` : `${n(q)}*${term(j)}`]).join("+") || "0";
+  var worldPoint = (index, point, k) => `v.dft${index}${xyz3[k]}+(${linear(point, (j) => `v.dfr${index}${k}${j}`)})*v.dfs${index}`;
+  function colliderStep(i, frameDirty) {
+    const cols = [0, 1, 2], rotation2 = cols.flatMap((r) => cols.map((c) => `r${i}${r}${c}`));
+    const keys2 = [...xyz3.map((a) => `t${i}${a}`), ...rotation2];
+    const remember = keys2.map((k) => A(`v.dsc${k}`, `v.dc${k}`));
+    const current = (k) => A(`v.dc${k}`, `v.dlastc${k}`);
+    const interpolate = (k) => `math.lerp(v.dsc${k},v.dlastc${k},v.dcfrac)`;
+    const turn = [
+      xyz3.map((a, r) => [A(`t.cax${a}`, interpolate(`r${i}${r}0`)), A(`t.cay${a}`, interpolate(`r${i}${r}1`))]),
+      cross("t.caz", "t.cay", "t.cax"),
+      If(`${dot("t.caz", "t.caz")}>0.00000001`, [
+        normalize("t.cax"),
+        normalize("t.caz"),
+        cross("t.cay", "t.cax", "t.caz"),
+        xyz3.map((a, r) => xyz3.map((b, c) => A(`v.dcr${i}${r}${c}`, `t.ca${b}${a}`)))
+      ], rotation2.map(current))
+    ];
+    return { remember, step: [
+      If("v.dcfrac<1", xyz3.map((a) => A(`v.dct${i}${a}`, interpolate(`t${i}${a}`))), xyz3.map((a) => current(`t${i}${a}`))),
+      If(`v.dreset||${frameDirty}||v.dcturn${i}`, [
+        A(`v.dcturn${i}`, `(v.drestore||v.dcfrac<1)&&(${rotation2.map((k) => `v.dsc${k}!=v.dlastc${k}`).join("||")})`),
+        If(`!v.drestore&&v.dcturn${i}`, turn, rotation2.map(current)),
+        If("!v.drestore", rotation2.map((k) => A(`v.dsc${k}`, `v.dc${k}`))),
+        xyz3.map((a, k) => [
+          A(`v.dcb${i}${a}`, xyz3.map((b, l) => `math.abs(v.dcr${i}${k}${l})*v.dch${i}${b}`).join("+")),
+          A(`v.dce${i}${a}`, cols.map((l) => `math.abs(v.dcr${i}${k}${l})`).join("+"))
+        ])
+      ]),
+      If("!v.drestore", xyz3.map((a) => A(`v.dsct${i}${a}`, `v.dct${i}${a}`)))
+    ] };
+  }
   function deformableProgram(scene, handoff = false) {
-    const { points, links, tets, tiles, owners, document: document2 } = scene;
+    scene = weldCloth(scene);
+    const { points, tets, owners, document: document2 } = scene;
+    const tiles = displayTiles(scene);
+    const links = scene.links.concat(scene.seamBends);
     const weights = (owner) => owners[owner].config.cloth.enabled ? owners[owner].config.cloth.fieldWeights : owners[owner].config.softBody.fieldWeights;
     const fields = activeFields(document2).filter((field) => owners.some((owner, i) => effectiveField(field, document2, weights(i), owner.config.interactions)));
     const plan = fields.some((f) => f.fx.weight) ? fxPlan(document2) : void 0;
@@ -10253,16 +10844,29 @@ THE SOFTWARE.
     const fieldBones = fields.map((field) => field.parentGroupUuid ? groupNames.get(field.parentGroupUuid) : void 0);
     const bones = [.../* @__PURE__ */ new Set([...points.map((p2) => p2.bone), ...owners.map((o) => o.bone), ...scene.colliders.map((c) => c.bone), ...fieldBones.filter((b) => !!b)])];
     const boneIndex = new Map(bones.map((b, i) => [b, i]));
+    const frameDirty = (i) => scene.rigid?.rig.bodies.some((body) => body.bone === bones[i]) ? "1" : `v.dfturn${i}||v.dfresize${i}`;
+    const colliders = scene.colliders.map((c, i) => colliderStep(i, frameDirty(boneIndex.get(c.bone))));
     const control = (owner, key) => parameter(document2, owners[owner].config.groupUuid, key, 1);
     const dynamicPins = owners.map((o) => hasParameter(document2, o.config.groupUuid, "pin"));
     const fixed = (point) => !!point.passive || point.pin >= 1 && !dynamicPins[point.owner];
-    const dt = 1 / (20 * document2.world.substepsPerFrame), invMass = points.map((point, i) => dynamicPins[point.owner] && point.pin > 0 ? `v.dmass${i}` : fixed(point) ? 0 : 1 / point.mass);
+    const dt = 1 / (20 * document2.world.substepsPerFrame), invMass = points.map((point, i) => fixed(point) ? 0 : dynamicPins[point.owner] && point.pin > 0 ? `v.dmass${i}` : 1 / point.mass);
     const hardPin = (point) => dynamicPins[point.owner] && point.pin > 0 ? `${n(point.pin)}*${control(point.owner, "pin")}>=1` : fixed(point) ? "1" : "0";
+    const wraps = owners.map((_, i) => wrapContacts(scene, i, boneIndex, invMass));
+    const attachedSurfaces = attachedSurfaceProgram(scene, boneIndex, invMass).map((s, i) => wraps[i] ? void 0 : s);
     const ownerOrder = scene.ownerOrder ?? owners.map((_, i) => i);
-    const weighted = (point, read2) => point.attachment.ids.map((id, k) => `(${read2(id)})*${n(point.attachment.weights[k])}`).join("+");
+    const weighted = (point, read2) => point.attachment.ids.map((id, k) => point.attachment.weights[k] === 1 ? `(${read2(id)})` : `(${read2(id)})*${n(point.attachment.weights[k])}`).join("+");
     const attachedAnchors = (owner, live = false) => points.flatMap((point, i) => point.owner === owner && !point.passive && point.attachment ? xyz3.map((a) => A(anchor(i, a), weighted(point, (id) => live ? `(${hardPin(points[id])})?${anchor(id, a)}:${p(id, a)}` : p(id, a)))) : []);
     const attachPins = (owner) => points.flatMap((point, i) => point.owner === owner && !point.passive && point.attachment ? [If(hardPin(point), xyz3.map((a) => A(p(i, a), anchor(i, a))))] : []);
-    const stepTarget = (point, i, a) => point.attachment ? anchor(i, a) : `math.lerp(${oldAnchor(i, a)},${anchor(i, a)},(v.dstep+1)/v.dsteps)`;
+    const stepTarget = (point, i, a) => {
+      if (point.attachment) return anchor(i, a);
+      const support = attachedSurfaces[point.owner];
+      if (fixed(point) && support?.plane) {
+        const j = support.collider, box = scene.colliders[j], r = xyz3.indexOf(a);
+        const local2 = point.local.map((x, k) => x - box.center[k]);
+        return `v.dcfrac<1?v.dct${j}${a}+(${linear(local2, (k) => `v.dcr${j}${r}${k}`)})*v.dfs${boneIndex.get(box.bone)}:${liveAnchor(i, a)}`;
+      }
+      return `math.lerp(${oldAnchor(i, a)},${anchor(i, a)},(v.dstep+1)/v.dsteps)`;
+    };
     const ownerScale = (owner) => `v.dfs${boneIndex.get(owners[owner].bone)}`;
     const terrainPoints = points.flatMap((point, i) => fixed(point) || owners[point.owner].config.cloth.enabled && !owners[point.owner].config.cloth.collisions.enabled ? [] : [i]);
     const terrainInput = (ids) => dispatch("t.terrainindex", ids, (i) => [
@@ -10272,6 +10876,7 @@ THE SOFTWARE.
     ]);
     const watch = sleepTerrainWatch(terrainPoints.map((i) => ({ position: xyz3.map((a) => p(i, a)), radius: `${n(points[i].radius)}*${ownerScale(points[i].owner)}` })), solid);
     const driven = (point) => !point.passive && (point.pin > 0 || owners[point.owner].config.softBody.enabled && owners[point.owner].config.softBody.useGoal);
+    const pinnedCloth = new Set(points.filter((point) => driven(point) && fixed(point) && !point.attachment && owners[point.owner].config.cloth.enabled).map((point) => point.owner));
     const translationAnchor = points.findIndex((point) => driven(point) && !point.attachment);
     const translationControl = translationAnchor < 0 ? "0" : (() => {
       const point = points[translationAnchor], s = owners[point.owner].config.softBody;
@@ -10345,6 +10950,10 @@ THE SOFTWARE.
       A("v.dquiet", 0),
       points.map((point, i) => fixed(point) || owner !== void 0 && point.owner !== owner ? [] : If(`!(${hardPin(point)})`, xyz3.map((a, k) => A(velocity(i, a), `${velocity(i, a)}+(${delta[k]})*v.dunits`))))
     ];
+    const movement = (diffs) => If(
+      `v.dchanged<=0.001&&(${diffs.map((d) => `${d}!=0`).join("||")})`,
+      A("v.dchanged", diffs.reduce((m, d) => `math.max(${m},math.abs(${d}))`, "v.dchanged"))
+    );
     const capture = [
       parameterProgram(document2),
       // Bounded frame counter remains exactly representable in float32.
@@ -10376,23 +10985,20 @@ THE SOFTWARE.
       // their binding pose on reset; recapturing it during sleep wasted most of
       // the stationary cloth work. Scale changes must precede that reset gate.
       owners.map((_, i) => [If(`math.abs(${ownerScale(i)}-v.dscale${i})>0.00001`, A("v.dreset", 1)), A(`v.dscale${i}`, ownerScale(i))]),
-      points.map((point, i) => {
-        if (point.passive) return [];
-        const capture2 = xyz3.map((a, k) => A(anchor(i, a), worldPoint(boneIndex.get(point.bone), point.local, k)));
-        return driven(point) ? capture2 : If("v.dreset", capture2);
+      [true, false].map((live) => {
+        const rows = points.map((point, i) => point.passive || driven(point) !== live ? [] : xyz3.map((a, k) => A(anchor(i, a), worldPoint(boneIndex.get(point.bone), point.local, k))));
+        return live ? rows : If("v.dreset", rows);
       }),
       scene.colliders.map((c, i) => {
         const f = boneIndex.get(c.bone), q = modelRotation(c.rotation);
         return [
           xyz3.map((a, k) => A(`v.dct${i}${a}`, worldPoint(f, c.center, k))),
-          [0, 1, 2].map((j) => {
-            const column = rotate2(q, [0, 1, 2].map((k) => Number(j === k)));
-            return [0, 1, 2].map((k) => A(`v.dcr${i}${k}${j}`, column.map((v, l) => `${n(v)}*v.dfr${f}${k}${l}`).join("+")));
-          }),
-          xyz3.map((a, k) => A(`v.dch${i}${a}`, `${n(c.half[k])}*v.dfs${f}`)),
-          xyz3.map((a, k) => [
-            A(`v.dcb${i}${a}`, xyz3.map((b, l) => `math.abs(v.dcr${i}${k}${l})*v.dch${i}${b}`).join("+")),
-            A(`v.dce${i}${a}`, [0, 1, 2].map((l) => `math.abs(v.dcr${i}${k}${l})`).join("+"))
+          If(`v.dreset||${frameDirty(f)}`, [
+            [0, 1, 2].map((j) => {
+              const column = rotate2(q, [0, 1, 2].map((k) => Number(j === k)));
+              return [0, 1, 2].map((k) => A(`v.dcr${i}${k}${j}`, linear(column, (l) => `v.dfr${f}${k}${l}`)));
+            }),
+            xyz3.map((a, k) => A(`v.dch${i}${a}`, `${n(c.half[k])}*v.dfs${f}`))
           ])
         ];
       }),
@@ -10418,15 +11024,26 @@ THE SOFTWARE.
       xyz3.map((a) => A(`v.dcarry${a}`, translationAnchor < 0 ? 0 : `v.dsleep&&(${translationControl})?${anchor(translationAnchor, a)}-${oldAnchor(translationAnchor, a)}:0`)),
       // Compare animated pin/goal targets and colliders, not the simulated positions.
       A("v.dchanged", 0),
-      points.map((point, i) => driven(point) ? xyz3.map((a) => A("v.dchanged", `math.max(v.dchanged,math.abs(${anchor(i, a)}-${oldAnchor(i, a)}-v.dcarry${a}))`)) : []),
-      scene.colliders.map((c, i) => [
-        If(`v.dfh${boneIndex.get(c.bone)}!=v.dlasthidden${i}`, A("v.dchanged", 1)),
-        A(`v.dlasthidden${i}`, `v.dfh${boneIndex.get(c.bone)}`),
-        [...xyz3.flatMap((a) => [`t${i}${a}`, `h${i}${a}`]), ...[0, 1, 2].flatMap((k) => [0, 1, 2].map((j) => `r${i}${k}${j}`))].map((k) => [
-          A("v.dchanged", `math.max(v.dchanged,math.abs(v.dc${k}-v.dlastc${k}${k[0] === "t" ? `-v.dcarry${k.slice(-1)}` : ""}))`),
-          A(`v.dlastc${k}`, `v.dc${k}`)
-        ])
-      ]),
+      points.map((point, i) => driven(point) ? movement(xyz3.map((a) => `${anchor(i, a)}-${oldAnchor(i, a)}-v.dcarry${a}`)) : []),
+      scene.colliders.map((c, i) => {
+        const f = boneIndex.get(c.bone);
+        const keys2 = [...xyz3.map((a) => `h${i}${a}`), ...[0, 1, 2].flatMap((k) => [0, 1, 2].map((j) => `r${i}${k}${j}`))];
+        return [
+          If(`v.dfh${f}!=v.dlasthidden${i}`, [A("v.dchanged", 1), A(`v.dlasthidden${i}`, `v.dfh${f}`)]),
+          movement(xyz3.map((a) => `v.dct${i}${a}-v.dlastct${i}${a}-v.dcarry${a}`)),
+          If(
+            xyz3.map((a) => `v.dlastct${i}${a}!=v.dct${i}${a}`).join("||"),
+            xyz3.map((a) => A(`v.dlastct${i}${a}`, `v.dct${i}${a}`))
+          ),
+          If(`v.dreset||${frameDirty(f)}`, [
+            // Even a sub-threshold change during sleep invalidates the
+            // interpolated box axes and their absolute support bounds.
+            If("v.dsleep", A(`v.dcturn${i}`, 1)),
+            movement(keys2.map((k) => `v.dc${k}-v.dlastc${k}`)),
+            keys2.map((k) => A(`v.dlastc${k}`, `v.dc${k}`))
+          ])
+        ];
+      }),
       // Awake particles already query terrain in the contact pass. Record its
       // first-iteration result there instead of running a duplicate full scan.
       // Sleeping grids still poll every watched cell before deciding to wake.
@@ -10448,7 +11065,7 @@ THE SOFTWARE.
         If("q.delta_time>0&&(v.dcarryx!=0||v.dcarryy!=0||v.dcarryz!=0)", A("v.dchanged", 1)),
         // An injected velocity or particle displacement is an external impulse,
         // not an unchanged sleeping pose.
-        points.map((point, i) => point.passive ? [] : If(xyz3.map((a) => `${velocity(i, a)}*${velocity(i, a)}>0.00000000000001||(${p(i, a)}-v.dcachedp${i}${a})*(${p(i, a)}-v.dcachedp${i}${a})>0.00000000000001`).join("||"), A("v.dchanged", 1))),
+        anyOf(points.flatMap((point, i) => point.passive ? [] : [xyz3.map((a) => `${velocity(i, a)}!=0||${p(i, a)}!=v.dcachedp${i}${a}`).join("||")]), A("v.dchanged", 1)),
         If("v.dchanged>0.0000001", A("v.dchanged", 1)),
         If("v.dwatchvalid", watch.check),
         If("math.abs(v.dcarryx)+math.abs(v.dcarryy)+math.abs(v.dcarryz)>0", [
@@ -10475,8 +11092,35 @@ THE SOFTWARE.
       A("v.drenderdirty", "!v.dsleep||!v.dcachevalid||v.dcy!=v.drendercy||v.dsy!=v.drendersy"),
       A("v.dacc", `${handoff ? "v.dreset?0:" : ""}math.min(v.dacc+math.clamp(q.delta_time,0,0.1)*${n(document2.world.timeScale)},${n(dt * 6)})`),
       A("v.dsteps", `math.min(6,math.floor((v.dacc+0.00000001)/${n(dt)}))`),
-      A("v.dacc", `v.dacc-v.dsteps*${n(dt)}`),
+      A("v.dacc", `math.max(0,v.dacc-v.dsteps*${n(dt)})`),
       A("v.dstep", 0),
+      A("v.dalpha", `math.clamp(v.dacc/${n(dt)},0,1)`),
+      // Extrapolate only driven motion. Resting bodies and unrelated free
+      // oscillations still use the fixed-step sample, including at contacts.
+      A("v.dproject", "v.dchanged>0.000001&&!v.dsleep?v.dalpha:0"),
+      pinnedCloth.size ? [
+        If("v.dreset||v.dsleep||q.delta_time<=0", If(
+          xyz3.map((a) => `v.dtravel${a}!=0||v.dsteporigin${a}!=v.dorigin${a}`).join("||"),
+          xyz3.map((a) => [A(`v.dsteporigin${a}`, `v.dorigin${a}`), A(`v.dtravel${a}`, 0)])
+        ), If("v.dsteps>0", xyz3.map((a) => [
+          A(`v.dtravel${a}`, `(v.dorigin${a}-v.dsteporigin${a})/(v.dsteps+v.dalpha)`),
+          A(`v.dsteporigin${a}`, `v.dorigin${a}-v.dtravel${a}*v.dalpha`)
+        ]))),
+        If("v.drenderdirty", xyz3.map((a) => A(
+          `v.dclothorigin${a}`,
+          `!v.dsteps&&v.dproject>0?v.dsteporigin${a}+v.dtravel${a}*v.dproject:v.dorigin${a}`
+        )))
+      ] : [],
+      If("v.dreset||q.delta_time<=0||v.dsleep&&(v.dcarryx!=0||v.dcarryy!=0||v.dcarryz!=0)", colliders.map((c) => c.remember)),
+      // dl is the last solved target, not the last rendered one. Only consume
+      // complete ticks of the motion; preserve the live pose for display.
+      If("v.drenderdirty", [
+        points.map((point, i) => !driven(point) || point.attachment || !fixed(point) && !dynamicPins[point.owner] ? [] : xyz3.map((a) => A(liveAnchor(i, a), anchor(i, a)))),
+        If("v.dsteps>0&&v.dalpha>0", [
+          A("v.dportion", "v.dsteps/(v.dsteps+v.dalpha)"),
+          points.map((point, i) => !driven(point) || point.attachment || fixed(point) && attachedSurfaces[point.owner]?.plane ? [] : xyz3.map((a) => A(anchor(i, a), `math.lerp(${oldAnchor(i, a)},${anchor(i, a)},v.dportion)`)))
+        ])
+      ]),
       owners.map((o, i) => A(`v.dh${i}`, `${dt * (o.config.softBody.enabled ? o.config.softBody.speed : 1)}*(${control(i, "active")}>=0.5)`)),
       // Filled below while constructing kernels, and flattened after all shared
       // expressions have been registered.
@@ -10501,7 +11145,7 @@ THE SOFTWARE.
         xyz3.map((a) => A(`v.dq${i}${a}`, p(i, a))),
         If(hardPin(point), xyz3.map((a) => [
           A(p(i, a), stepTarget(point, i, a)),
-          A(velocity(i, a), dynamicPins[point.owner] ? `(${anchor(i, a)}-${oldAnchor(i, a)})/math.max(v.dsteps*${h},0.000001)` : 0)
+          A(velocity(i, a), `(${p(i, a)}-v.dq${i}${a})/math.max(${h},0.000001)`)
         ]), If(`${h}>0`, [
           // Evaluate each field's shared geometry/noise once per point, not once
           // for each coordinate. Drag is exponential damping, so large valid
@@ -10526,14 +11170,27 @@ THE SOFTWARE.
       const alpha = (k) => k ? shared(`v.dh${owner}>0?1/(${n(k)}*100*v.dh${owner}*v.dh${owner}):0`) : "0";
       const pull = alpha(link.pull), push = alpha(link.push);
       const mass = typeof wa === "number" && typeof wb === "number" ? String(Number(n(wa)) + Number(n(wb))) : `${n(wa)}+${n(wb)}`;
+      const active = link.pull && link.push ? "1" : link.pull ? `t.len>${rest}` : `t.len<=${rest}`;
+      const compliance = pull === push ? pull : `t.len>${rest}?${pull}:${push}`;
+      const common = typeof wa === "number" && typeof wb === "number" && (!wa || !wb || wa === wb);
+      const coefficient = (alpha2) => shared(`${n(wa || wb)}/(${mass}+${alpha2})`);
+      const gain = common ? pull === push ? coefficient(pull) : `(t.len>${rest}?${coefficient(pull)}:${coefficient(push)})` : void 0;
+      const elastic = gain ? `(t.len-${rest})/t.len*${gain}` : `(t.len-${rest})/(t.len*(${mass}+(${compliance})))`;
+      const limit = wraps[owner] && link.structural && link.pull ? `${rest}*1.05` : void 0;
       return [
         xyz3.map((k) => A(`t.d${k}`, `${p(b, k)}-${p(a, k)}`)),
         A("t.len", `math.max(${length("t.d")},0.000001)`),
-        If(`${link.pull && link.push ? "1" : link.pull ? `t.len>${rest}` : `t.len<=${rest}`}&&(${mass})>0`, [
-          A("t.correction", `(t.len-${rest})/(t.len*(${mass}+(${pull === push ? pull : `t.len>${rest}?${pull}:${push}`})))`),
+        If(`${active}&&(${mass})>0`, [
+          A("t.correction", elastic),
+          // Reuse the structural projection. This is a unilateral constraint,
+          // not a clamp on render scale; contacts and pins still take priority.
+          limit ? If(
+            `t.len>${limit}`,
+            A("t.correction", `math.max(t.correction,(t.len-${limit})/(t.len*(${gain ? Number(!!wa) + Number(!!wb) : mass})))`)
+          ) : [],
           xyz3.map((k) => [
-            wa ? A(p(a, k), `${p(a, k)}+t.d${k}*t.correction*${n(wa)}`) : [],
-            wb ? A(p(b, k), `${p(b, k)}-t.d${k}*t.correction*${n(wb)}`) : []
+            wa ? A(p(a, k), `${p(a, k)}+t.d${k}*t.correction${gain ? "" : "*" + n(wa)}`) : [],
+            wb ? A(p(b, k), `${p(b, k)}-t.d${k}*t.correction${gain ? "" : "*" + n(wb)}`) : []
           ])
         ])
       ];
@@ -10585,10 +11242,10 @@ THE SOFTWARE.
     const contacts = owners.map((owner, ownerIndex) => {
       const cloth = owner.config.cloth.enabled, c = owner.config.cloth;
       const ids = terrainPoints.filter((i) => points[i].owner === ownerIndex);
-      if (!ids.length) return [];
+      if (!ids.length) return { narrow: [] };
       const radius = "t.terrainradius";
       const interactions2 = owner.config.interactions;
-      return [A("t.terrainindex", 0), Loop(ids.length, [
+      const narrow = [A("t.terrainindex", 0), Loop(ids.length, [
         terrainInput(ids),
         If("t.terrainmass>0", [
           // Same block-tag approximation used by the supplied physics samples.
@@ -10619,30 +11276,60 @@ THE SOFTWARE.
         ]),
         A("t.terrainindex", "t.terrainindex+1")
       ])];
+      if (ids.length < 6 || ids.length > 64 || ids.some((i) => typeof invMass[i] !== "number")) return { narrow };
+      constants.push(A(`v.dair${ownerIndex}_clear`, 0));
+      return { narrow, air: airBounds(
+        ids,
+        `${n(Math.max(...ids.map((i) => points[i].radius)))}*${ownerScale(ownerIndex)}`,
+        ownerIndex,
+        solid,
+        attachedSurfaces[ownerIndex]?.plane?.expand
+      ) };
     });
     const iterations = Math.max(...owners.map((o) => o.iterations));
-    const attachedSurfaces = attachedSurfaceProgram(scene, boneIndex, invMass);
-    const objects = pointCollisionProgram(scene, boneIndex, invMass, attachedSurfaces.map((s) => !!s));
-    const surfaces = surfaceCollisionProgram(scene, boneIndex, invMass, attachedSurfaces);
+    const bound = wraps.map((w) => w?.boxes), wrapped = new Set(wraps.flatMap((w) => w?.ids ?? []));
+    const objects = pointCollisionProgram(scene, boneIndex, invMass, attachedSurfaces.map((s) => !!s), bound);
+    const surfaces = surfaceCollisionProgram(scene, boneIndex, invMass, attachedSurfaces, bound);
+    const contactPass = owners.map((_, i) => {
+      const support = attachedSurfaces[i], plane = support?.plane;
+      const surface = support ? [support.nodes, support.exclusive ? If(support.fallback, surfaces[i]) : surfaces[i]] : surfaces[i];
+      const { air, narrow } = contacts[i];
+      if (!air) return [objects[i], narrow, wraps[i]?.solve ?? [], surface];
+      const first = `!v.diteration&&${air.check}`;
+      if (plane) return [
+        plane.nodes,
+        If(plane.ok, air.probe),
+        If(`${plane.ok}&&${air.clear}&&!(${first})`, plane.commit, [
+          If("!v.diteration", A(air.check, `!${plane.ok}||!${air.clear}`)),
+          objects[i],
+          narrow,
+          surface
+        ])
+      ];
+      return [objects[i], air.probe, If(`!${air.clear}||(${first})`, [
+        If("!v.diteration", A(air.check, `!${air.clear}`)),
+        narrow
+      ]), wraps[i]?.solve ?? [], surface];
+    });
     const solve = ownerOrder.map((i) => [attachedAnchors(i), attachPins(i), If(`v.diteration<${owners[i].iterations}&&v.dh${i}>0`, [
       links.filter((l) => l.owner === i).map(linkConstraint),
       stitches.filter((_, j) => scene.stitches[j].owner === i),
       tets.filter((t2) => t2.owner === i).map(volumeConstraint),
       points.map((point, j) => point.owner === i ? goals[j] : []),
-      objects[i],
-      contacts[i],
-      attachedSurfaces[i] ? [attachedSurfaces[i].nodes, attachedSurfaces[i].exclusive ? If(attachedSurfaces[i].fallback, surfaces[i]) : surfaces[i]] : surfaces[i]
+      contactPass[i]
     ])]);
     const velocities = points.map((point, i) => {
       if (fixed(point)) return [];
       const h = `v.dh${point.owner}`, s = owners[point.owner].config.softBody, goalDamp = s.enabled && s.useGoal ? s.goalDamping * 12 * point.goal * point.damping : 0;
       return If(`${h}>0&&${n(invMass[i])}>0`, [
-        xyz3.map((a) => A(velocity(i, a), `(${p(i, a)}-v.dq${i}${a})/${h}`)),
+        xyz3.map((a) => A(velocity(i, a), `(${p(i, a)}-v.dq${i}${a}${wrapped.has(i) ? `-0.7*v.dwkick${i}${a}` : ""})/${h}`)),
         goalDamp ? xyz3.map((a) => A(velocity(i, a), `math.lerp((${anchor(i, a)}-${oldAnchor(i, a)})/math.max(v.dsteps*${h},0.000001),${velocity(i, a)},math.exp(-${n(goalDamp)}*${control(point.owner, "damping")}*${h}))`)) : [],
         If(`v.dtouch${i}`, [
           A("t.vn", xyz3.map((a) => `${velocity(i, a)}*v.dcontact${i}${a}`).join("+")),
-          A("t.bounce", `math.max(0,-v.dincoming${i})*v.drestitution${i}`),
-          xyz3.map((a) => A(velocity(i, a), `((${velocity(i, a)}-v.dcontact${i}${a}*t.vn)*math.exp(-v.dfriction${i}*${h})+v.dcontact${i}${a}*math.max(t.vn,t.bounce))*math.exp(-v.ddamping${i}*${h})`))
+          A("t.bounce", `math.max(t.vn,math.max(0,-v.dincoming${i})*v.drestitution${i})`),
+          A("t.slip", `v.dfriction${i}!=0?math.exp(-v.dfriction${i}*${h}):1`),
+          A("t.loss", `v.ddamping${i}!=0?math.exp(-v.ddamping${i}*${h}):1`),
+          xyz3.map((a) => A(velocity(i, a), `((${velocity(i, a)}-v.dcontact${i}${a}*t.vn)*t.slip+v.dcontact${i}${a}*t.bounce)*t.loss`))
         ])
       ]);
     });
@@ -10652,43 +11339,61 @@ THE SOFTWARE.
       const factor = (coefficient) => shared(`1-math.exp(-${l.damping === l.compressionDamping ? String(coefficient) : n(coefficient)}*${control(l.owner, "damping")}*v.dh${l.owner})`);
       const pull = factor(l.damping), push = factor(l.compressionDamping);
       const amount = pull === push ? pull : `t.norm>${shared(`${n(l.length)}*${ownerScale(l.owner)}`)}?${pull}:${push}`;
+      const gain = typeof wa === "number" && typeof wb === "number" && (!wa || !wb || wa === wb) && pull === push ? shared(`${pull}*${n(wa || wb)}/math.max(${n(wa)}+${n(wb)},0.000001)`) : void 0;
+      const norm2 = `math.max(${dot("t.d", "t.d")},0.000000000001)`;
       return [
         xyz3.map((k) => A(`t.d${k}`, `${p(b, k)}-${p(a, k)}`)),
-        normalize("t.d"),
-        A("t.speed", xyz3.map((k) => `(${velocity(b, k)}-${velocity(a, k)})*t.d${k}`).join("+")),
-        A("t.damp", `t.speed*(${amount})/math.max(${n(wa)}+${n(wb)},0.000001)`),
+        pull === push ? [] : [A("t.norm2", norm2), A("t.norm", "math.sqrt(t.norm2)")],
+        A("t.damp", `(${xyz3.map((k) => `(${velocity(b, k)}-${velocity(a, k)})*t.d${k}`).join("+")})*(${gain ?? `(${amount})/math.max(${n(wa)}+${n(wb)},0.000001)`})/${pull === push ? norm2 : "t.norm2"}`),
         xyz3.map((k) => [
-          wa ? A(velocity(a, k), `${velocity(a, k)}+t.d${k}*t.damp*${n(wa)}`) : [],
-          wb ? A(velocity(b, k), `${velocity(b, k)}-t.d${k}*t.damp*${n(wb)}`) : []
+          wa ? A(velocity(a, k), `${velocity(a, k)}+t.d${k}*t.damp${gain ? "" : "*" + n(wa)}`) : [],
+          wb ? A(velocity(b, k), `${velocity(b, k)}-t.d${k}*t.damp${gain ? "" : "*" + n(wb)}`) : []
         ])
       ];
     });
+    const colliderStage = colliders.length ? specializeNodes([
+      A("v.dcfrac", "v.drestore?1:1/math.max(1,v.dsteps-v.dstep+v.dalpha)"),
+      colliders.map((c) => c.step)
+    ]) : [];
     const integrateStage = specializeNodes([
       points.map((point, i) => point.passive ? [] : A(`v.dtouch${i}`, 0)),
+      attachedSurfaces.map((s) => s?.plane?.setup ?? []),
       ownerOrder.map((owner) => [attachedAnchors(owner), points.map((point, i) => point.owner === owner ? integrate[i] : [])]),
       A("v.diteration", 0)
     ]);
     const solveStage = specializeNodes([solve, A("v.diteration", "v.diteration+1")]);
-    const endStage = specializeNodes([
+    const response = specializeNodes([
       selfCollisionProgram(scene, boneIndex, invMass),
-      ownerOrder.map((i) => [attachedAnchors(i), attachPins(i)]),
-      velocities,
+      ownerOrder.map((i) => [attachedAnchors(i), attachPins(i), wraps[i]?.limitVelocity ?? []]),
+      velocities
+    ]);
+    const damping = specializeNodes([
       dampLinks,
-      A("t.motion", 0),
-      points.map((point, i) => fixed(point) ? [] : xyz3.map((a) => A("t.motion", `math.max(t.motion,math.abs(${p(i, a)}-v.dq${i}${a}))`))),
-      A("v.dquiet", `t.motion<0.00002&&v.dchanged<0.001?v.dquiet+${n(dt)}:0`),
+      A("v.dquiet", `v.dchanged<0.001?v.dquiet+${n(dt)}:0`),
+      If("v.dquiet", anyOf(points.flatMap((point, i) => fixed(point) ? [] : [
+        xyz3.map((a) => `math.abs(${p(i, a)}-v.dq${i}${a})>=0.00002`).join("||")
+      ]), A("v.dquiet", 0))),
       If("v.dquiet>0.5", [A("v.dsleep", 1), points.map((point, i) => point.passive ? [] : xyz3.map((a) => A(velocity(i, a), 0)))])
     ]);
+    const endStage = [...response, ...damping];
     const step = [
-      If("!v.dsleep", [integrateStage, Loop(iterations, solveStage), endStage]),
+      If("!v.dsleep", [colliderStage, integrateStage, Loop(iterations, solveStage), endStage]),
       A("v.dstep", "v.dstep+1")
     ];
     const renderPoint = (point, i) => {
       if (point.passive) return xyz3.map((a) => A(`v.dr${i}${a}`, weighted(point, (id) => `v.dr${id}${a}`)));
+      const origin = pinnedCloth.has(point.owner) && !fixed(point) ? "v.dclothorigin" : "v.dorigin";
+      const projected = (a) => wrapped.has(i) ? `(v.dwraplive?v.dwp${i}${a}:${p(i, a)})` : `${p(i, a)}+(${p(i, a)}-v.dq${i}${a})*v.dproject`;
       return [
         // Ordinary hard pins use live bone targets, including high-FPS frames
         // without a substep. Deformable targets are read in dependency order.
-        xyz3.map((a) => A(`t.d${a}`, `((${hardPin(point)})?${anchor(i, a)}:${p(i, a)})-v.dorigin${a}`)),
+        // Project only the unconsumed fraction of the last solved displacement.
+        // This includes contact corrections and never feeds back into the solve.
+        xyz3.map((a) => {
+          const pin = hardPin(point), target = point.attachment ? anchor(i, a) : liveAnchor(i, a);
+          const position = pin === "1" ? target : pin === "0" ? projected(a) : `(${pin}?${target}:${projected(a)})`;
+          return A(`t.d${a}`, `${position}-${wrapped.has(i) ? "v.dorigin" : origin}${a}`);
+        }),
         point.attachment ? [] : If("!v.dfitall", A(
           `v.dpointdirty${i}`,
           ["v.dcy*t.dx+v.dsy*t.dz", "t.dy", "v.dsy*t.dx-v.dcy*t.dz"].map((value, k) => `(${value})!=v.dr${i}${xyz3[k]}+t.renderShift${xyz3[k]}`).join("||")
@@ -10699,14 +11404,16 @@ THE SOFTWARE.
         point.attachment ? If(hardPin(point), xyz3.map((a) => A(`v.dr${i}${a}`, weighted(point, (id) => `v.dr${id}${a}`)))) : []
       ];
     };
-    const cachedRenderPoint = (point, i) => !point.passive && !point.attachment ? renderPoint(point, i) : [
+    const usedByTile = new Set(tiles.flatMap((tile) => tile.ids));
+    const cachedRenderPoint = (point, i) => !point.attachment || !usedByTile.has(i) ? renderPoint(point, i) : [
       If("!v.dfitall", xyz3.map((a) => A("t.previous" + a, `v.dr${i}${a}`))),
       renderPoint(point, i),
       If("!v.dfitall", A(`v.dpointdirty${i}`, xyz3.map((a) => `v.dr${i}${a}!=t.previous${a}+t.renderShift${a}`).join("||")))
     ];
+    const upper = new Map(tiles.flatMap((tile, i) => tile.half > 0 ? [[tile.split, i]] : []));
     const finish = [
       If("v.drenderdirty", [
-        A("v.dfitall", "v.dsteps>0||v.dreset||!v.dfitready||v.dcy!=v.drendercy||v.dsy!=v.drendersy"),
+        A("v.dfitall", "v.dsteps>0||v.dreset||!v.dfitready||v.dcy!=v.drendercy||v.dsy!=v.drendersy||(v.dproject>0&&q.delta_time>0)"),
         If("!v.dfitall", [
           xyz3.map((a) => A("t.renderDelta" + a, `v.drenderorigin${a}-v.dorigin${a}`)),
           A("t.renderShiftx", "v.dcy*t.renderDeltax+v.dsy*t.renderDeltaz"),
@@ -10714,13 +11421,26 @@ THE SOFTWARE.
           A("t.renderShiftz", "v.dsy*t.renderDeltax-v.dcy*t.renderDeltaz")
         ]),
         // Convert world-space simulated points back into this actor's model frame.
+        wrapped.size ? A("v.dwraplive", "v.dproject>0||v.dreset||!v.dsteps") : [],
         ownerOrder.map((owner) => [
+          wraps[owner] ? If("v.dwraplive", [
+            wraps[owner].ids.map((i) => xyz3.map((a) => A(
+              `v.dwp${i}${a}`,
+              `${p(i, a)}+(${p(i, a)}-v.dq${i}${a})*v.dproject+(v.dorigin${a}-v.dclothorigin${a})`
+            ))),
+            wraps[owner].live
+          ]) : [],
           points.map((point, i) => point.owner === owner && !point.passive ? cachedRenderPoint(point, i) : []),
           points.map((point, i) => point.owner === owner && point.passive ? cachedRenderPoint(point, i) : [])
         ]),
         // Between physics substeps, only tiles touched by a live pin or another
         // changed point need a new SVD. Translation is still updated for all tiles.
-        tiles.map((tile, i) => fitTile(tile, i, `v.dfitall||${tile.ids.map((id) => `v.dpointdirty${id}`).join("||")}`)),
+        tiles.map((tile, i) => fitTile(
+          tile,
+          i,
+          `v.dfitall||${tile.ids.map((id) => `v.dpointdirty${id}`).join("||")}`,
+          tile.half < 0 ? upper.get(tile.split) : void 0
+        )),
         A("v.dfitready", 1)
       ], [
         // Rigid translation changes only the output translation, not the SVD.
@@ -10738,7 +11458,10 @@ THE SOFTWARE.
       xyz3.map((a) => A(`v.drenderorigin${a}`, `v.dorigin${a}`)),
       A("v.drendercy", "v.dcy"),
       A("v.drendersy", "v.dsy"),
-      If("v.dsteps>0&&v.drenderdirty", points.map((point, i) => driven(point) ? xyz3.map((a) => A(oldAnchor(i, a), anchor(i, a))) : [])),
+      If("v.dsteps>0&&v.drenderdirty", [
+        If("v.dalpha>0", points.map((point, i) => fixed(point) && attachedSurfaces[point.owner]?.plane ? xyz3.map((a) => A(anchor(i, a), p(i, a))) : [])),
+        points.map((point, i) => driven(point) ? xyz3.map((a) => A(oldAnchor(i, a), anchor(i, a))) : [])
+      ]),
       If("v.dsleep&&!v.dcachevalid", [
         points.map((point, i) => point.passive ? [] : xyz3.map((a) => A(`v.dcachedp${i}${a}`, p(i, a)))),
         A("v.dcachevalid", 1)
@@ -10747,7 +11470,15 @@ THE SOFTWARE.
     ];
     capture[capture.length - 1] = If("!v.dsleep", constants);
     const captureStage = specializeNodes(capture), finishStage = specializeNodes(finish);
-    const nodes = flat2([captureStage, Loop(6, [If("v.dstep<v.dsteps", step)]), finishStage]);
+    const restore = colliders.length ? [A("v.drestore", 1), A("v.drun", "v.dreset||(v.drenderdirty&&(!v.dsteps||v.dalpha>0))")] : [];
+    if (colliders.length) captureStage.push(A("v.drestore", 0));
+    const nodes = flat2([
+      captureStage,
+      Loop(6, [If("v.dstep<v.dsteps", step)]),
+      restore,
+      colliders.length ? If("v.drun", colliderStage) : [],
+      finishStage
+    ]);
     const written = /* @__PURE__ */ new Set();
     const visit = (nodes2) => nodes2.forEach((node) => {
       if (node.kind === "set" && node.name.startsWith("v.")) written.add(node.name);
@@ -10762,45 +11493,48 @@ THE SOFTWARE.
       frameChunks: [nodes],
       bones,
       boneIndex,
-      phases: { capture: captureStage, integrate: integrateStage, solve: solveStage, end: endStage, finish: finishStage, iterations }
+      phases: {
+        capture: captureStage,
+        colliders: colliderStage,
+        restore,
+        integrate: integrateStage,
+        solve: solveStage,
+        end: endStage,
+        response,
+        damping,
+        finish: finishStage,
+        iterations
+      }
     };
   }
-  function fitTile(tile, i, changed = "1") {
+  function fitTile(tile, i, changed = "1", upper) {
     const [a, b, c, d] = tile.ids, v = (id, k) => `v.dr${id}${k}`, out = (s) => output(i, s);
+    const pair = (k, x, y, u, w, len) => tile.half ? `(${v(tile.half > 0 ? x : u, k)}-${v(tile.half > 0 ? y : w, k)})*${n(1 / len)}` : `(${v(x, k)}-${v(y, k)}+${v(u, k)}-${v(w, k)})*${n(1 / (2 * len))}`;
     return [
-      xyz3.map((k) => A("t.m" + k, `(${v(a, k)}+${v(b, k)}+${v(c, k)}+${v(d, k)})*.25`)),
+      xyz3.map((k, j) => {
+        const mid = tile.half ? `(${v(b, k)}+${v(c, k)})*.5` : `(${v(a, k)}+${v(b, k)}+${v(c, k)}+${v(d, k)})*.25`;
+        return A(out("p" + k), upper === void 0 ? `${mid}-${n(tile.pivot[j])}` : output(upper, "p" + k));
+      }),
       If(changed, [
-        xyz3.map((k) => A("t.h" + k, `(${v(b, k)}-${v(a, k)}+${v(d, k)}-${v(c, k)})*${n(1 / (2 * tile.width))}`)),
-        xyz3.map((k) => A("t.i" + k, `(${v(a, k)}-${v(c, k)}+${v(b, k)}-${v(d, k)})*${n(1 / (2 * tile.height))}`)),
-        A("t.la", `math.max(${length("t.h")},0.000001)`),
-        xyz3.map((k) => A("t.f" + k, `t.h${k}/t.la`)),
-        A("t.lb", dot("t.i", "t.f")),
-        xyz3.map((k) => A("t.i" + k, `t.i${k}-t.lb*t.f${k}`)),
-        A("t.ld", `math.max(${length("t.i")},0.000001)`),
-        xyz3.map((k) => A("t.k" + k, `t.i${k}/t.ld`)),
-        A("t.se", "(t.la+t.ld)*.5"),
-        A("t.sf", "(t.la-t.ld)*.5"),
-        A("t.sg", "t.lb*.5"),
-        A("t.sq", "math.sqrt(t.se*t.se+t.sg*t.sg)"),
-        A("t.sw", "math.sqrt(t.sf*t.sf+t.sg*t.sg)"),
-        A("t.a1", "math.atan2(t.sg,t.sf)"),
-        A("t.a2", "math.atan2(-t.sg,t.se)"),
-        A("t.ph", "(t.a2+t.a1)*.5"),
-        A("t.cp", "math.cos(t.ph)"),
-        A("t.sp", "math.sin(t.ph)"),
-        A("t.u0", "t.cp*t.fx+t.sp*t.kx"),
-        A("t.u1", "t.cp*t.fy+t.sp*t.ky"),
-        A("t.u2", "t.cp*t.fz+t.sp*t.kz"),
-        A("t.u3", "t.cp*t.kz-t.sp*t.fz"),
-        A("t.u4", "t.fx*t.ky-t.fy*t.kx"),
-        A(out("rx"), "-math.atan2(t.u3,t.u4)"),
-        A(out("ry"), "math.asin(math.clamp(-t.u2,-1,1))"),
-        A(out("rz"), "-math.atan2(t.u1,t.u0)"),
-        A(out("sx"), "t.sq+t.sw"),
-        A(out("sy"), "math.max(t.sq-t.sw,0.000001)"),
-        A(out("iz"), "(t.a1-t.a2)*.5")
-      ]),
-      xyz3.map((k, j) => A(out("p" + k), `t.m${k}-${n(tile.pivot[j])}`))
+        xyz3.map((k) => A("t.h" + k, pair(k, b, a, d, c, tile.width))),
+        xyz3.map((k) => A("t.i" + k, pair(k, a, c, b, d, tile.height))),
+        // Diagonalise [H I]^T [H I] directly. Rotate the original columns
+        // rather than subtracting close eigenvalues to find the thin scale.
+        A(out("iz"), `math.atan2(2*(${dot("t.h", "t.i")}),(${dot("t.h", "t.h")})-(${dot("t.i", "t.i")}))*.5`),
+        A("t.cp", `math.cos(${out("iz")})`),
+        A("t.sp", `math.sin(${out("iz")})`),
+        xyz3.map((k) => [A("t.u" + k, `t.cp*t.h${k}+t.sp*t.i${k}`), A("t.w" + k, `t.cp*t.i${k}-t.sp*t.h${k}`)]),
+        A(out("sx"), `math.max(${length("t.u")},0.000001)`),
+        A(out("sy"), `math.max(${length("t.w")},0.000001)`),
+        // The Euler atan2 ratios cancel both column normalisations. Near
+        // +/-90 degrees recover the horizontal length and twist explicitly.
+        A("t.xy2", "t.ux*t.ux+t.uy*t.uy"),
+        A(out("ry"), `t.xy2<0.02*t.uz*t.uz?math.atan2(-t.uz,math.sqrt(t.xy2)):math.asin(-t.uz/${out("sx")})`),
+        If(`t.xy2<0.00000000000001*${out("sx")}*${out("sx")}`, [
+          A(out("rx"), 0),
+          A(out("rz"), "math.atan2(t.wx,t.wy)")
+        ], [A(out("rx"), `-math.atan2(t.wz*${out("sx")},t.hx*t.iy-t.hy*t.ix)`), A(out("rz"), "-math.atan2(t.uy,t.ux)")])
+      ])
     ];
   }
   function compileDeformableScene(scene, id, reservedNames = [], variablePrefix = "", handoff = false) {
@@ -10812,12 +11546,27 @@ THE SOFTWARE.
     const source2 = (nodes) => namespace(emit(nodes, "molang", { expression: compact }));
     const split = (nodes, suffix) => splitStatements(nodes, source2, { limit: 63e3, target: 6e4, prefix: `d_${suffix}` });
     const phases = raw.phases;
-    const begin = split(phases.capture, "capture"), integrate = split([If("v.drun", phases.integrate)], "integrate");
-    const solve = split([If("v.drun", phases.solve)], "solve"), end = split([If("v.drun", phases.end)], "end");
+    const stage = (nodes, suffix) => {
+      const parts = splitStatements(nodes, source2, { limit: 62800, target: 6e4, prefix: `d_${suffix}` });
+      const cache = /* @__PURE__ */ new Map();
+      return parts.map((part) => {
+        if (!cache.has(part)) cache.set(part, [If("v.drun", part)]);
+        return cache.get(part);
+      });
+    };
+    const begin = split(phases.capture, "capture"), integrate = stage(phases.integrate, "integrate");
+    const solve = stage(phases.solve, "solve");
+    const end = source2(phases.end).length <= 62800 ? stage(phases.end, "end") : [...stage(phases.response, "response"), ...stage(phases.damping, "damping")];
     const stepStart = [[A("v.drun", "v.dstep<v.dsteps&&!v.dsleep")]];
     const stepEnd = [[If("v.dstep<v.dsteps", A("v.dstep", "v.dstep+1"))]];
-    const oneStep = [...stepStart, ...integrate, ...Array.from({ length: phases.iterations }, () => solve).flat(), ...end, ...stepEnd];
-    const deformChunks = [...begin, ...Array.from({ length: 6 }, () => oneStep).flat(), ...split(phases.finish, "finish")];
+    const colliders = phases.colliders.length ? stage(phases.colliders, "colliders") : [];
+    const oneStep = [...stepStart, ...colliders, ...integrate, ...Array.from({ length: phases.iterations }, () => solve).flat(), ...end, ...stepEnd];
+    const deformChunks = [
+      ...begin,
+      ...Array.from({ length: 6 }, () => oneStep).flat(),
+      ...colliders.length ? [phases.restore, ...colliders] : [],
+      ...split(phases.finish, "finish")
+    ];
     const guarded = /* @__PURE__ */ new Map();
     const rigidChunks = /* @__PURE__ */ new Map();
     const frameChunks = [...(rigid?.frameChunks ?? []).flatMap((nodes) => {
@@ -10860,7 +11609,7 @@ THE SOFTWARE.
     const channels = (encode) => ({ ...Object.fromEntries(Object.entries(rigidChannels).map(([bone, c]) => [
       bone,
       Object.fromEntries(Object.entries(c).map(([channel, values]) => [channel, values.map((v) => typeof v === "string" ? encode(v) : v)]))
-    ])), ...Object.fromEntries(scene.tiles.flatMap((tile, i) => {
+    ])), ...Object.fromEntries(displayTiles(scene).flatMap((tile, i) => {
       const scale4 = `v.dfs${raw.boneIndex.get(scene.owners[tile.owner].bone)}`;
       const show2 = `1-v.dfh${raw.boneIndex.get(scene.owners[tile.owner].bone)}`;
       return [
@@ -11026,7 +11775,7 @@ THE SOFTWARE.
   var mul = (a, s) => a.map((v) => v * s);
   var dot6 = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
   var cross5 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  var unit3 = (a) => {
+  var unit4 = (a) => {
     const l = Math.hypot(...a);
     if (l < 1e-10) throw new Error("曲线链方向退化，不能构成接口框架");
     return mul(a, 1 / l);
@@ -11039,10 +11788,10 @@ THE SOFTWARE.
   var worldPoint2 = (f, p2) => add3(f.position, worldVector(f, p2));
   var orthogonal = (t2, n2) => {
     const p2 = sub6(n2, mul(t2, dot6(t2, n2)));
-    return unit3(Math.hypot(...p2) > 1e-8 ? p2 : cross5(t2, Math.abs(t2[0]) < 0.8 ? [1, 0, 0] : [0, 0, 1]));
+    return unit4(Math.hypot(...p2) > 1e-8 ? p2 : cross5(t2, Math.abs(t2[0]) < 0.8 ? [1, 0, 0] : [0, 0, 1]));
   };
   function curveChainFrame(position, tangent, normal) {
-    const t2 = unit3(tangent), n2 = orthogonal(t2, normal);
+    const t2 = unit4(tangent), n2 = orthogonal(t2, normal);
     return { position: [...position], tangent: t2, normal: n2, binormal: cross5(n2, t2) };
   }
   function curveFrameFromRotation(position, rotation2) {
@@ -11143,7 +11892,7 @@ THE SOFTWARE.
     return ref;
   }
   function transportedSections(points, start2, end) {
-    const tangents = points.slice(1).map((p2, i) => unit3(sub6(p2, points[i]))), normals = [];
+    const tangents = points.slice(1).map((p2, i) => unit4(sub6(p2, points[i]))), normals = [];
     let n2 = orthogonal(tangents[0], start2.normal);
     tangents.forEach((t2, i) => {
       if (i) {
@@ -11341,16 +12090,16 @@ THE SOFTWARE.
     return [
       free.map((id, i) => setVec(`t.cshape${i}_`, axes2.map((a) => `${b}p${id}_${a}-${b}preferred${id}_${a}` + free.slice(Math.max(0, i - 2), i).map((_, j) => {
         const k = Math.max(0, i - 2) + j;
-        return `-(${num(L[i][k])})*t.cshape${k}_${a}`;
+        return `-(${num2(L[i][k])})*t.cshape${k}_${a}`;
       }).join("")))),
       [...free].reverse().map((id) => {
         const i = id - 2;
-        return setVec(`t.cshape${i}_`, axes2.map((a) => `t.cshape${i}_${a}/${num(D[i])}` + free.slice(i + 1, i + 3).map((_, j) => `-(${num(L[i + j + 1][i])})*t.cshape${i + j + 1}_${a}`).join("")));
+        return setVec(`t.cshape${i}_`, axes2.map((a) => `t.cshape${i}_${a}/${num2(D[i])}` + free.slice(i + 1, i + 3).map((_, j) => `-(${num2(L[i + j + 1][i])})*t.cshape${i + j + 1}_${a}`).join("")));
       }),
       free.map((id, i) => setVec(`${b}p${id}_`, axes2.map((a) => `${b}preferred${id}_${a}+t.cshape${i}_${a}`)))
     ];
   }
-  var num = (n2) => String(Math.abs(n2) < 1e-14 ? 0 : Number(n2.toPrecision(14)));
+  var num2 = (n2) => String(Math.abs(n2) < 1e-14 ? 0 : Number(n2.toPrecision(14)));
   var flatten3 = (nodes) => [nodes].flat(Infinity);
   var setVec = (p2, v) => axes2.map((a, i) => A(p2 + a, v[i]));
   var copyVec = (p2, q) => setVec(p2, axes2.map((a) => q + a));
@@ -11385,11 +12134,11 @@ THE SOFTWARE.
   function endpointNodes(e, parent, p2) {
     const frame2 = endpointFrame(e);
     return [
-      setVec("t.ep", e.position.map((v, i) => `${num(v)}*${parent}s${axes2[i]}`)),
+      setVec("t.ep", e.position.map((v, i) => `${num2(v)}*${parent}s${axes2[i]}`)),
       transform(p2 + "p", parent, "t.ep"),
       setVec(p2 + "p", axes2.map((a) => `${p2}p${a}+${parent}p${a}`)),
       basis(frame2).map((axis2, j) => [
-        setVec("t.ea", axis2.map(num)),
+        setVec("t.ea", axis2.map(num2)),
         transform("t.eo", parent, "t.ea"),
         axes2.map((a, i) => A(mget(p2, i, j), "t.eo" + a))
       ])
@@ -11410,15 +12159,15 @@ THE SOFTWARE.
     const spans = chain2.features.map((f) => Math.hypot(...f.slice(0, 3)) * chain2.scale);
     const low = Math.min(...spans), high = Math.max(...spans), distance2 = chain2.config.extensionDistance;
     const fallback = chain2.features[spans.indexOf(low)].slice(0, 3);
-    const target = distance2 > 0 && high > low ? `math.lerp(${num(low)},${num(high)},math.clamp(t.cdistance/${num(distance2)},0,1))` : `math.clamp(t.cdistance,${num(low)},${num(high)})`;
+    const target = distance2 > 0 && high > low ? `math.lerp(${num2(low)},${num2(high)},math.clamp(t.cdistance/${num2(distance2)},0,1))` : `math.clamp(t.cdistance,${num2(low)},${num2(high)})`;
     return [
-      setVec("t.craw", axes2.map((_, j) => `${b}f${j}*${num(chain2.scale)}`)),
+      setVec("t.craw", axes2.map((_, j) => `${b}f${j}*${num2(chain2.scale)}`)),
       A("t.cdistance", norm("t.craw")),
       A("t.ctarget", target),
       // Closed reference curves have no useful longitudinal axis.
       If("t.ctarget<0.000001", A("t.ctarget", "t.cdistance")),
       A(b + "ratio", "t.ctarget>0?t.cdistance/t.ctarget:1"),
-      axes2.map((a, j) => A(b + "f" + j, `t.cdistance>0?t.craw${a}/t.cdistance*t.ctarget/${num(chain2.scale)}:${num(fallback[j])}`))
+      axes2.map((a, j) => A(b + "f" + j, `t.cdistance>0?t.craw${a}/t.cdistance*t.ctarget/${num2(chain2.scale)}:${num2(fallback[j])}`))
     ];
   }
   function extendCurve(b, point, N) {
@@ -11445,7 +12194,7 @@ THE SOFTWARE.
     if (chain2.driver === index) {
       if (features.length === 1 || degenerate) nodes.push(A(b + "weight", 0));
       else {
-        for (let r = 0; r < 2; r++) nodes.push(A(b + "distance" + r, features[r].map((v, j) => `(${b}f${j}-(${num(v)}))*(${b}f${j}-(${num(v)}))`).join("+")));
+        for (let r = 0; r < 2; r++) nodes.push(A(b + "distance" + r, features[r].map((v, j) => `(${b}f${j}-(${num2(v)}))*(${b}f${j}-(${num2(v)}))`).join("+")));
         nodes.push(A(b + "weight", `${b}distance0/math.max(${b}distance0+${b}distance1,0.000000000001)`));
       }
     } else nodes.push(A(b + "weight", d + "weight"));
@@ -11458,18 +12207,18 @@ THE SOFTWARE.
       Array.from({ length: 12 }, (_, j) => A(b + "old" + j, b + "f" + j)),
       A(b + "flip", 0)
     ];
-    const blend = (a, bv) => `math.lerp(${num(a)},${num(bv)},${b}weight)`;
+    const blend = (a, bv) => `math.lerp(${num2(a)},${num2(bv)},${b}weight)`;
     for (let i = 0; i <= N; i++) solve.push(setVec(point(i), axes2.map((_, j) => blend(chain2.localPoints[0][i][j], (chain2.localPoints[1] ?? chain2.localPoints[0])[i][j]))));
     for (let i = 0; i < N; i++) solve.push(A(b + "len" + i, blend(chain2.lengths[0][i], (chain2.lengths[1] ?? chain2.lengths[0])[i])));
     const fixed = [0, 1, N - 1, N], targets = [
       ["0", "0", "0"],
-      ["0", num(c.startEndpoint.fixedLength), "0"],
-      axes2.map((_, j) => `${b}f${j}*${num(chain2.scale)}-${b}f${6 + j}*${num(c.endEndpoint.fixedLength)}`),
-      axes2.map((_, j) => `${b}f${j}*${num(chain2.scale)}`)
+      ["0", num2(c.startEndpoint.fixedLength), "0"],
+      axes2.map((_, j) => `${b}f${j}*${num2(chain2.scale)}-${b}f${6 + j}*${num2(c.endEndpoint.fixedLength)}`),
+      axes2.map((_, j) => `${b}f${j}*${num2(chain2.scale)}`)
     ];
     fixed.forEach((id, k) => solve.push(setVec(`${b}delta${k}_`, axes2.map((a, j) => `(${targets[k][j]})-${point(id)}${a}`))));
     const correction = correctionMatrix(chain2.lengths[0], c.shapeRetention);
-    for (let i = 0; i <= N; i++) solve.push(setVec(point(i), axes2.map((a) => `${point(i)}${a}+(${correction[i].map((v, k) => `${num(v)}*${b}delta${k}_${a}`).join("+")})`)));
+    for (let i = 0; i <= N; i++) solve.push(setVec(point(i), axes2.map((a) => `${point(i)}${a}+(${correction[i].map((v, k) => `${num2(v)}*${b}delta${k}_${a}`).join("+")})`)));
     fixed.forEach((id, k) => solve.push(setVec(point(id), targets[k])));
     const movable = (i) => fixed.includes(i) ? 0 : 1;
     const margin = Math.min(0.01, (c.maxStretch - c.minStretch) / 4);
@@ -11492,17 +12241,17 @@ THE SOFTWARE.
         A("t.cl2", dot(`t.cu${i}_`, `t.cu${i}_`)),
         A(`t.cactive${i}`, 0),
         A(`t.crhs${i}`, 0),
-        If(safety ? `t.cl2<(${b}len${i}*${num(lo)})*(${b}len${i}*${num(lo)})||t.cl2>(${b}len${i}*${num(hi)})*(${b}len${i}*${num(hi)})` : "1", [
+        If(safety ? `t.cl2<(${b}len${i}*${num2(lo)})*(${b}len${i}*${num2(lo)})||t.cl2>(${b}len${i}*${num2(hi)})*(${b}len${i}*${num2(hi)})` : "1", [
           A("t.clengthChanged", 1),
           A(`t.cactive${i}`, 1),
           A("t.cl", "math.sqrt(t.cl2)"),
           If("t.cl<0.000000001", [setVec(`t.cu${i}_`, [0, 1e-9, 0]), A("t.cl", 1e-9)]),
-          A(`t.crhs${i}`, safety ? `t.cl-math.clamp(t.cl,${b}len${i}*${num(lo)},${b}len${i}*${num(hi)})` : `t.cl-${b}len${i}-0.0054*${b}multiplier${i}`),
-          safety ? If(`math.abs(t.crhs${i})>${num(lengthTolerance)}`, A(b + "correct", 1)) : [],
+          A(`t.crhs${i}`, safety ? `t.cl-math.clamp(t.cl,${b}len${i}*${num2(lo)},${b}len${i}*${num2(hi)})` : `t.cl-${b}len${i}-0.0054*${b}multiplier${i}`),
+          safety ? If(`math.abs(t.crhs${i})>${num2(lengthTolerance)}`, A(b + "correct", 1)) : [],
           setVec(`t.cu${i}_`, axes2.map((a) => `t.cu${i}_${a}/t.cl`))
         ])
       );
-      const maxMove = num(movableLength * 0.625);
+      const maxMove = num2(movableLength * 0.625);
       lengths.push(If("t.clengthChanged", [
         edges.slice(0, -1).map((i) => A(`t.ccoupling${i}`, `t.cactive${i}&&t.cactive${i + 1}?-(${dot(`t.cu${i}_`, `t.cu${i + 1}_`)}):0`)),
         edges.map((i) => [
@@ -11524,8 +12273,8 @@ THE SOFTWARE.
     };
     const bends = [];
     const bendLimit = c.maxBendAngle - Math.min(0.25, c.maxBendAngle * 0.01);
-    const cosine = num(Math.cos(bendLimit * Math.PI / 180));
-    const bendTolerance = num(Math.min(1e-4, (Number(cosine) - Math.cos(c.maxBendAngle * Math.PI / 180)) * 0.1));
+    const cosine = num2(Math.cos(bendLimit * Math.PI / 180));
+    const bendTolerance = num2(Math.min(1e-4, (Number(cosine) - Math.cos(c.maxBendAngle * Math.PI / 180)) * 0.1));
     for (let i = 1; i < N; i++) {
       const ids = [i - 1, i, i + 1], w = ids.map(movable);
       bends.push(
@@ -11546,7 +12295,7 @@ THE SOFTWARE.
             setVec("t.gb", axes2.map((a) => `-t.ga${a}-t.gc${a}`)),
             A("t.den", `${w[0]}*(${dot("t.ga", "t.ga")})+${w[1]}*(${dot("t.gb", "t.gb")})+${w[2]}*(${dot("t.gc", "t.gc")})`),
             If("t.den>0.000000000001", [
-              A("t.lambda", `math.min((${cosine}-t.cos)/t.den,${num(movableLength * 0.25)}/math.sqrt(t.den))`),
+              A("t.lambda", `math.min((${cosine}-t.cos)/t.den,${num2(movableLength * 0.25)}/math.sqrt(t.den))`),
               ids.map((id, k) => w[k] ? setVec(point(id), axes2.map((a) => `${point(id)}${a}+t.g${["a", "b", "c"][k]}${a}*t.lambda`)) : [])
             ], [A(b + "flip", 1), w[1] ? A(point(i) + "x", `${point(i)}x+0.000001`) : []])
           ])
@@ -11572,15 +12321,15 @@ THE SOFTWARE.
       solve.push(
         diff(`${b}t${i}_`, point(i + 1), point(i)),
         A(b + "actual" + i, norm(`${b}t${i}_`)),
-        A(b + "lengthResidual", `math.max(${b}lengthResidual,math.max(${b}len${i}*${num(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num(c.maxStretch)}))`)
+        A(b + "lengthResidual", `math.max(${b}lengthResidual,math.max(${b}len${i}*${num2(c.minStretch)}-${b}actual${i},${b}actual${i}-${b}len${i}*${num2(c.maxStretch)}))`)
       );
     }
     solve.push(
       diff("t.cspan", point(N - 1), point(1)),
       A(b + "unreachable", [
-        `math.sqrt(${[0, 1, 2].map((j) => `${b}f${j}*${b}f${j}`).join("+")})*${num(chain2.scale)}>(${Array.from({ length: N }, (_, i) => b + "len" + i).join("+")})*${num(c.maxStretch)}+0.000001`,
-        `${norm("t.cspan")}>(${Array.from({ length: N - 2 }, (_, i) => b + "len" + (i + 1)).join("+")})*${num(c.maxStretch)}+0.000001`,
-        ...[0, N - 1].flatMap((i) => [`${b}actual${i}<${b}len${i}*${num(c.minStretch)}-0.000001`, `${b}actual${i}>${b}len${i}*${num(c.maxStretch)}+0.000001`])
+        `math.sqrt(${[0, 1, 2].map((j) => `${b}f${j}*${b}f${j}`).join("+")})*${num2(chain2.scale)}>(${Array.from({ length: N }, (_, i) => b + "len" + i).join("+")})*${num2(c.maxStretch)}+0.000001`,
+        `${norm("t.cspan")}>(${Array.from({ length: N - 2 }, (_, i) => b + "len" + (i + 1)).join("+")})*${num2(c.maxStretch)}+0.000001`,
+        ...[0, N - 1].flatMap((i) => [`${b}actual${i}<${b}len${i}*${num2(c.minStretch)}-0.000001`, `${b}actual${i}>${b}len${i}*${num2(c.maxStretch)}+0.000001`])
       ].join("||"))
     );
     solve.push(A(b + "endpointResidual", 0));
@@ -11597,9 +12346,9 @@ THE SOFTWARE.
         A("t.ccnorm", `math.max(${b}actual${i},0.000000000001)`),
         setVec(`${b}t${i}_`, axes2.map((a) => `${b}t${i}_${a}/t.ccnorm`))
       );
-      if (i) solve.push(If(`${dot(`${b}t${i - 1}_`, `${b}t${i}_`)}<${num(Math.cos(c.maxBendAngle * Math.PI / 180))}`, [
+      if (i) solve.push(If(`${dot(`${b}t${i - 1}_`, `${b}t${i}_`)}<${num2(Math.cos(c.maxBendAngle * Math.PI / 180))}`, [
         A("t.cangle", `math.acos(math.clamp(${dot(`${b}t${i - 1}_`, `${b}t${i}_`)},-1,1))`),
-        A(b + "bendResidual", `math.max(${b}bendResidual,t.cangle-${num(c.maxBendAngle)})`),
+        A(b + "bendResidual", `math.max(${b}bendResidual,t.cangle-${num2(c.maxBendAngle)})`),
         If("t.cangle>179.9", A(b + "flip", 1))
       ]));
     }
@@ -11632,7 +12381,7 @@ THE SOFTWARE.
     for (let i = 0; i < N; i++) {
       const t2 = `${b}t${i}_`, n2 = `${b}n${i}_`;
       solve.push(
-        A("t.cangle", `${b}twist*${num(rollWeights[i])}`),
+        A("t.cangle", `${b}twist*${num2(rollWeights[i])}`),
         A("t.ccos", "math.cos(t.cangle)"),
         A("t.csin", "math.sin(t.cangle)"),
         cross("t.ctn", t2, n2),
@@ -11659,7 +12408,7 @@ THE SOFTWARE.
         endpointNodes(c.endEndpoint, query.get(chain2.endParent), b + "end"),
         diff("t.cdiff", b + "endp", b + "startp"),
         transform("t.crel", b + "start", "t.cdiff", true),
-        axes2.map((a, j) => A(b + "f" + j, `t.crel${a}/${num(chain2.scale)}`))
+        axes2.map((a, j) => A(b + "f" + j, `t.crel${a}/${num2(chain2.scale)}`))
       );
       for (let k = 0; k < 3; k++) nodes.push(
         setVec("t.caxis", axes2.map((_, j) => mget(b + "end", j, k))),
@@ -11676,7 +12425,7 @@ THE SOFTWARE.
         nodes.push(transform(world2 + "p", b + "start", `${b}p${i}_`), setVec(world2 + "p", axes2.map((a) => `${world2}p${a}+${b}startp${a}`)));
         for (let col = 0; col < 3; col++) {
           nodes.push(
-            setVec("t.clocal", axes2.map((a) => [`${b}n${i}_`, `${b}t${i}_`, `${b}z${i}_`].map((v, j) => `${v}${a}*${num(chain2.offsets[i][col][j])}`).join("+"))),
+            setVec("t.clocal", axes2.map((a) => [`${b}n${i}_`, `${b}t${i}_`, `${b}z${i}_`].map((v, j) => `${v}${a}*${num2(chain2.offsets[i][col][j])}`).join("+"))),
             transform("t.cworld", b + "start", "t.clocal"),
             axes2.map((a, j) => A(mget(world2, j, col), "t.cworld" + a))
           );
@@ -11687,14 +12436,14 @@ THE SOFTWARE.
           nodes.push(diff("t.cdiff", world2 + "p", parent + "p"), transform(out + "p", parent, "t.cdiff", true));
           if (parentIndex < 0) nodes.push(setVec(out + "p", axes2.map((a) => `${out}p${a}/math.max(math.abs(${parent}s${a}),0.000001)`)));
           const pivot2 = bones.get(parentName)?.pivot ?? [0, 0, 0];
-          nodes.push(setVec(out + "p", axes2.map((a, j) => `${out}p${a}-(${num((bone.pivot ?? [0, 0, 0])[j] - pivot2[j])})`)));
+          nodes.push(setVec(out + "p", axes2.map((a, j) => `${out}p${a}-(${num2((bone.pivot ?? [0, 0, 0])[j] - pivot2[j])})`)));
           for (let col = 0; col < 3; col++) nodes.push(
             setVec("t.caxis", axes2.map((_, j) => mget(world2, j, col))),
             transform("t.clocal", parent, "t.caxis", true),
             axes2.map((a, j) => A(mget(out, j, col), "t.clocal" + a))
           );
         } else nodes.push(
-          setVec(out + "p", axes2.map((a, j) => `${world2}p${a}-(${num((bone.pivot ?? [0, 0, 0])[j])})`)),
+          setVec(out + "p", axes2.map((a, j) => `${world2}p${a}-(${num2((bone.pivot ?? [0, 0, 0])[j])})`)),
           axes2.map((_, r) => axes2.map((_2, col) => A(mget(out, r, col), mget(world2, r, col))))
         );
         nodes.push(
@@ -11703,12 +12452,12 @@ THE SOFTWARE.
             A(out + "rx", `-math.atan2(${mget(out, 2, 1)},${mget(out, 2, 2)})`),
             A(out + "rz", `-math.atan2(${mget(out, 1, 0)},${mget(out, 0, 0)})`)
           ], [A(out + "rx", 0), A(out + "rz", `-math.atan2(-${mget(out, 0, 1)},${mget(out, 1, 1)})`)]),
-          setVec(out + "r", axes2.map((a, j) => `${out}r${a}-(${num((bone.rotation ?? [0, 0, 0])[j])})`))
+          setVec(out + "r", axes2.map((a, j) => `${out}r${a}-(${num2((bone.rotation ?? [0, 0, 0])[j])})`))
         );
         const longAxis = chain2.longAxes[i];
-        const scales = axes2.map((_, j) => chain2.config.mode === "segments" && longAxis === j ? `${b}actual${i}/${num(chain2.bindLengths[i])}` : 1);
+        const scales = axes2.map((_, j) => chain2.config.mode === "segments" && longAxis === j ? `${b}actual${i}/${num2(chain2.bindLengths[i])}` : 1);
         channels[bone.name] = { position: axes2.map((a) => out + "p" + a), rotation: axes2.map((a) => out + "r" + a), scale: scales };
-        for (const mesh of chain2.meshBones[i]) channels[mesh] = { position: [0, 0, 0], rotation: [0, 0, 0], scale: axes2.map((_, j) => longAxis === j ? `${b}actual${i}/${num(chain2.bindLengths[i])}` : 1) };
+        for (const mesh of chain2.meshBones[i]) channels[mesh] = { position: [0, 0, 0], rotation: [0, 0, 0], scale: axes2.map((_, j) => longAxis === j ? `${b}actual${i}/${num2(chain2.bindLengths[i])}` : 1) };
       }
     });
     const flat3 = specializeNodes(flatten3([capture, If("v.ccinputChanged", [
@@ -13232,6 +13981,26 @@ THE SOFTWARE.
   var physicsStore = new PhysicsStore();
 
   // src/runtime/deformable-preview.ts
+  function stripGeometry(pieces, pivot2) {
+    const geometry = new THREE.BufferGeometry(), positions = [], normals = [], indices = [];
+    for (const sign of [1, -1]) for (const { origin, size } of pieces) {
+      const start2 = positions.length / 3;
+      for (const k of [0, 1, 2, 3]) {
+        positions.push(
+          pivot2[0] - origin[0] - (sign > 0 ? 1 - k % 2 : k % 2) * size[0],
+          origin[1] + (k < 2 ? size[1] : 0) - pivot2[1],
+          origin[2] + (sign > 0 ? size[2] : 0) - pivot2[2]
+        );
+        normals.push(0, 0, sign);
+      }
+      for (const j of [0, 2, 1, 2, 3, 1]) indices.push(start2 + j);
+    }
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normals), 3));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(pieces.length * 16), 2));
+    geometry.setIndex(indices);
+    return geometry;
+  }
   var DeformableMesh = class {
     constructor(scene, root) {
       this.groups = [];
@@ -13248,7 +14017,7 @@ THE SOFTWARE.
         const group = Group.all.find((g) => uuid ? g.uuid === uuid : g.name === b.name);
         return [b.name, group?.children.filter((child) => child instanceof Cube && (child.export !== false || isSourceCube(child))) ?? []];
       }));
-      for (const tile of scene.tiles) {
+      for (const tile of displayTiles(scene)) {
         let parent = this.container;
         tile.bones.forEach((name2, i) => {
           const mesh2 = new THREE.Group();
@@ -13261,14 +14030,15 @@ THE SOFTWARE.
           parent = mesh2;
           this.groups.push({ name: name2, mesh: mesh2 });
         });
-        const geometry = new THREE.BoxGeometry(...tile.cube.size);
-        geometry.setAttribute("highlight", new THREE.BufferAttribute(new Uint8Array(24), 1));
+        const { cube, pieces } = tile, count = pieces.length;
+        const geometry = tile.split ? stripGeometry(pieces, tile.pivot) : new THREE.BoxGeometry(...cube.size);
+        geometry.setAttribute("highlight", new THREE.BufferAttribute(new Uint8Array(geometry.getAttribute("position").count), 1));
         geometry.clearGroups();
         const uv = geometry.getAttribute("uv");
         const indices = [], materials2 = [];
-        ["east", "west", "up", "down", "south", "north"].forEach((name2, i) => {
-          const face = tile.cube.uv[name2];
-          if (!face) return;
+        const faces = tile.split ? ["south", "north"] : ["east", "west", "up", "down", "south", "north"];
+        faces.forEach((name2, i) => {
+          if (!pieces[0].uv[name2]) return;
           const source2 = tile.source, native2 = source2 ? cubes.get(source2.bone)?.[source2.cube] : void 0;
           const nativeFace = native2?.faces[source2?.faces[name2]];
           if (nativeFace?.texture === null) return;
@@ -13279,24 +14049,28 @@ THE SOFTWARE.
             materialIndex = materials2.length;
             materials2.push(material);
           }
-          geometry.addGroup(indices.length, 6, materialIndex);
+          geometry.addGroup(indices.length, 6 * count, materialIndex);
           const original = geometry.getIndex();
-          for (let j = 0; j < 6; j++) indices.push(original.getX(i * 6 + j));
+          for (let j = 0; j < 6 * count; j++) indices.push(original.getX(i * 6 * count + j));
           const perTexture = typeof Format !== "undefined" && Format.per_texture_uv_size;
           const width = perTexture && texture ? texture.getUVWidth() : scene.geometry.description.texture_width ?? 64;
           const height = perTexture && texture ? texture.getUVHeight() : scene.geometry.description.texture_height ?? 64;
-          let [u, v] = face.uv, [w, h] = face.uv_size;
-          if (name2 === "up" || name2 === "down") {
-            u += w;
-            v += h;
-            w = -w;
-            h = -h;
-          }
-          let coords = [[u / width, 1 - v / height], [(u + w) / width, 1 - v / height], [u / width, 1 - (v + h) / height], [(u + w) / width, 1 - (v + h) / height]];
-          for (let rotation2 = face.uv_rotation ?? 0; rotation2 > 0; rotation2 -= 90) coords = [coords[2], coords[0], coords[3], coords[1]];
+          const coords = pieces.flatMap((piece) => {
+            const face = piece.uv[name2];
+            let [u, v] = face.uv, [w, h] = face.uv_size;
+            if (name2 === "up" || name2 === "down") {
+              u += w;
+              v += h;
+              w = -w;
+              h = -h;
+            }
+            let corners2 = [[u / width, 1 - v / height], [(u + w) / width, 1 - v / height], [u / width, 1 - (v + h) / height], [(u + w) / width, 1 - (v + h) / height]];
+            for (let rotation2 = face.uv_rotation ?? 0; rotation2 > 0; rotation2 -= 90) corners2 = [corners2[2], corners2[0], corners2[3], corners2[1]];
+            return corners2;
+          });
           const updateUV = () => {
             const frames = texture?.frameCount || 1, current = texture?.currentFrame || 0;
-            coords.forEach((c, j) => uv.setXY(i * 4 + j, c[0], 1 - (1 - c[1] + current) / frames));
+            coords.forEach((c, j) => uv.setXY(i * 4 * count + j, c[0], 1 - (1 - c[1] + current) / frames));
             uv.needsUpdate = true;
           };
           updateUV();
@@ -13305,10 +14079,10 @@ THE SOFTWARE.
         geometry.setIndex(indices);
         uv.needsUpdate = true;
         const mesh = new THREE.Mesh(geometry, materials2);
-        mesh.position.set(
-          -(tile.cube.origin[0] + tile.cube.size[0] / 2 - tile.pivot[0]),
-          tile.cube.origin[1] + tile.cube.size[1] / 2 - tile.pivot[1],
-          tile.cube.origin[2] + tile.cube.size[2] / 2 - tile.pivot[2]
+        if (!tile.split) mesh.position.set(
+          -(cube.origin[0] + cube.size[0] / 2 - tile.pivot[0]),
+          cube.origin[1] + cube.size[1] / 2 - tile.pivot[1],
+          cube.origin[2] + cube.size[2] / 2 - tile.pivot[2]
         );
         mesh.frustumCulled = false;
         parent.add(mesh);
@@ -15279,7 +16053,7 @@ THE SOFTWARE.
         ...bakeSamples(scene.geometry, [{ time: 0, bones }], { duration: 0, fps: 60, positionError: 0, rotationError: 0, scaleError: 0, loop: false }),
         diagnostics: this.state.simulation.diagnostics?.() ?? [],
         sourceGeometry: isDeformable(scene) ? scene.sourceGeometry : scene.curveChains?.sourceGeometry ?? scene.geometry,
-        cubeSources: isDeformable(scene) ? Object.fromEntries(scene.tiles.filter((t2) => t2.source).map((t2) => [t2.bones[t2.bones.length - 1], t2.source])) : void 0,
+        cubeSources: isDeformable(scene) ? Object.fromEntries(displayTiles(scene).filter((t2) => t2.source).map((t2) => [t2.bones[t2.bones.length - 1], t2.source])) : void 0,
         physicsBones: this.state.simulation.transforms().map((b) => b.bone)
       };
     }
@@ -15305,7 +16079,7 @@ THE SOFTWARE.
       const previousTime = state.animationTime, project = state.project;
       const frames = Math.round(options.duration * 60), stride = 60 / options.fps, samples = [];
       const diagnostics = [];
-      const boneCount = state.groups.length + (isDeformable(state.scene) ? state.scene.tiles.length * 3 : 0) + (state.curveMeshes?.groups.length ?? 0);
+      const boneCount = state.groups.length + (isDeformable(state.scene) ? displayTiles(state.scene).length * 3 : 0) + (state.curveMeshes?.groups.length ?? 0);
       try {
         if ((Math.ceil(frames / stride) + 1) * boneCount * 3 > 2e5) throw new Error("烘焙超过 20 万个通道样本，请降低帧率、缩短片段或减少细分。");
         state.animationTime = 0;
@@ -15335,7 +16109,7 @@ THE SOFTWARE.
           ...bakeSamples(state.scene.geometry, samples, options),
           diagnostics,
           sourceGeometry: isDeformable(state.scene) ? state.scene.sourceGeometry : state.scene.curveChains?.sourceGeometry ?? state.scene.geometry,
-          cubeSources: isDeformable(state.scene) ? Object.fromEntries(state.scene.tiles.filter((t2) => t2.source).map((t2) => [t2.bones[t2.bones.length - 1], t2.source])) : void 0,
+          cubeSources: isDeformable(state.scene) ? Object.fromEntries(displayTiles(state.scene).filter((t2) => t2.source).map((t2) => [t2.bones[t2.bones.length - 1], t2.source])) : void 0,
           physicsBones: simulation.transforms().map((b) => b.bone)
         };
       } finally {
@@ -15622,7 +16396,7 @@ THE SOFTWARE.
       taken.add(name2);
       return name2;
     };
-    const mesh = helper(), roots2 = new Set(scene.tiles.map((t2) => t2.bones[0]));
+    const mesh = helper(), roots2 = new Set(displayTiles(scene).map((t2) => t2.bones[0]));
     const bones = [
       { name: mesh, pivot: [0, 0, 0] },
       ...scene.geometry.bones.map((b) => roots2.has(b.name) ? { ...b, parent: mesh } : b)
